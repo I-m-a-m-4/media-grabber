@@ -6,25 +6,23 @@ import {
   fetchUniversalPage,
   extractUniversalFromHtml,
   extFromContentType,
+  decodeHtmlEntities,
 } from '@/lib/universal-extractor';
+import {
+  extractInstagramMedia,
+  extractTikTokMedia,
+  extractRedditMedia,
+  extractPinterestMedia,
+  extractFacebookMedia,
+  extractBlueskyMedia,
+  extractVimeoMedia,
+} from '@/lib/social-extractors';
 import { checkUrlSafety, checkMetadataSafety } from '@/lib/content-guard';
 
 const execFileAsync = promisify(execFile);
 
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
-
-function decodeHtmlEntities(value: string): string {
-  if (!value) return value;
-  return value
-    .replace(/&#x2f;/gi, '/')
-    .replace(/&#47;/g, '/')
-    .replace(/&#0?39;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-}
 
 function botWallMessage(pageUrl: string): string {
   let host = '';
@@ -253,12 +251,14 @@ async function getYouTubeFallbackInfo(targetUrl: string) {
 async function getYtDlpInfo(targetUrl: string, browserCookie?: string) {
   try {
     const args = [
-      '--dump-json',
+      '--dump-single-json',
+      '--playlist-end',
+      '20',
       '--no-warnings',
       '--socket-timeout',
       '15',
       '--user-agent',
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
     ];
 
     if (browserCookie && browserCookie.trim()) {
@@ -267,107 +267,137 @@ async function getYtDlpInfo(targetUrl: string, browserCookie?: string) {
 
     args.push(targetUrl);
 
-    const { stdout } = await execFileAsync('yt-dlp', args, { maxBuffer: 15 * 1024 * 1024, timeout: 20000 });
+    const { stdout } = await execFileAsync('yt-dlp', args, { maxBuffer: 25 * 1024 * 1024, timeout: 22000 });
 
     if (!stdout || !stdout.trim()) return null;
     const parsed = JSON.parse(stdout.trim().split('\n')[0]);
-    if (!parsed || !parsed.title) return null;
+    if (!parsed) return null;
 
-    const rawFormats = Array.isArray(parsed.formats) ? parsed.formats : [];
+    const entries: any[] =
+      Array.isArray(parsed.entries) && parsed.entries.length > 0
+        ? parsed.entries.filter(Boolean)
+        : [parsed];
+    const isMultiEntry = entries.length > 1;
+    if (!parsed.title && !entries[0]?.title) return null;
+
     const formats: any[] = [];
     const seenFormats = new Set<string>();
+    const images: any[] = [];
+    const seenImgUrls = new Set<string>();
 
-    // Sort formats so combined video+audio streams always win deduplication and appear first,
-    // followed by video-only streams (highest resolution first), then audio-only streams (highest bitrate first).
-    const sortedRawFormats = [...rawFormats].sort((a: any, b: any) => {
-      const aHasV = Boolean(a?.vcodec && a.vcodec !== 'none');
-      const aHasA = Boolean(a?.acodec && a.acodec !== 'none');
-      const bHasV = Boolean(b?.vcodec && b.vcodec !== 'none');
-      const bHasA = Boolean(b?.acodec && b.acodec !== 'none');
+    const extractEntryFormats = (entry: any, slideIndex?: number) => {
+      const entryUrl = entry.webpage_url || targetUrl;
+      const rawFormats = Array.isArray(entry.formats) ? entry.formats : [];
+      const slidePrefix = slideIndex != null ? `Slide ${slideIndex} • ` : '';
 
-      const aRank = aHasV && aHasA ? 3 : aHasV ? 2 : aHasA ? 1 : 0;
-      const bRank = bHasV && bHasA ? 3 : bHasV ? 2 : bHasA ? 1 : 0;
-      if (bRank !== aRank) return bRank - aRank;
+      const sortedRawFormats = [...rawFormats].sort((a: any, b: any) => {
+        const aHasV = Boolean(a?.vcodec && a.vcodec !== 'none');
+        const aHasA = Boolean(a?.acodec && a.acodec !== 'none');
+        const bHasV = Boolean(b?.vcodec && b.vcodec !== 'none');
+        const bHasA = Boolean(b?.acodec && b.acodec !== 'none');
 
-      if (aHasV && bHasV) {
-        const hDiff = (b.height || 0) - (a.height || 0);
-        if (hDiff !== 0) return hDiff;
-        const aMp4 = a.ext === 'mp4' ? 1 : 0;
-        const bMp4 = b.ext === 'mp4' ? 1 : 0;
-        if (bMp4 !== aMp4) return bMp4 - aMp4;
-      }
+        const aRank = aHasV && aHasA ? 3 : aHasV ? 2 : aHasA ? 1 : 0;
+        const bRank = bHasV && bHasA ? 3 : bHasV ? 2 : bHasA ? 1 : 0;
+        if (bRank !== aRank) return bRank - aRank;
 
-      return (b.tbr || b.abr || 0) - (a.tbr || a.abr || 0);
-    });
+        if (aHasV && bHasV) {
+          const hDiff = (b.height || 0) - (a.height || 0);
+          if (hDiff !== 0) return hDiff;
+          const aMp4 = a.ext === 'mp4' ? 1 : 0;
+          const bMp4 = b.ext === 'mp4' ? 1 : 0;
+          if (bMp4 !== aMp4) return bMp4 - aMp4;
+        }
 
-    sortedRawFormats.forEach((fmt: any) => {
-      if (
-        !fmt.url ||
-        fmt.format_note === 'storyboard' ||
-        fmt.protocol === 'mhtml' ||
-        fmt.ext === 'mhtml' ||
-        ((!fmt.vcodec || fmt.vcodec === 'none') && (!fmt.acodec || fmt.acodec === 'none'))
-      )
-        return;
-
-      const hasVideo = Boolean(fmt.vcodec && fmt.vcodec !== 'none');
-      const hasAudio = Boolean(fmt.acodec && fmt.acodec !== 'none');
-      const isCombined = hasVideo && hasAudio;
-      const isVideoOnly = hasVideo && !hasAudio;
-      const isAudioOnly = !hasVideo && hasAudio;
-      const isSegmented =
-        fmt.protocol === 'm3u8' ||
-        fmt.protocol === 'm3u8_native' ||
-        fmt.protocol === 'http_dash_segments' ||
-        fmt.protocol === 'dash' ||
-        String(fmt.url).includes('.m3u8') ||
-        String(fmt.url).includes('.mpd');
-
-      let resolution = 'Standard';
-      if (isAudioOnly) {
-        const bitrate = fmt.abr || fmt.tbr;
-        resolution = bitrate
-          ? `Audio Only (${Math.round(bitrate)}kbps ${(fmt.ext || 'm4a').toUpperCase()})`
-          : 'Audio Only (Extract MP3/M4A)';
-      } else if (fmt.height) {
-        resolution = `${fmt.height}p`;
-        if (fmt.fps && fmt.fps > 30) resolution += `${fmt.fps}`;
-      } else if (fmt.format_note) {
-        resolution = fmt.format_note;
-      }
-
-      const trackKind = isCombined ? 'av' : isVideoOnly ? 'v' : 'a';
-      const key = `${trackKind}_${resolution}_${fmt.ext}`;
-      if (seenFormats.has(key)) return;
-      seenFormats.add(key);
-
-      const fmtId = fmt.format_id || `fmt_${formats.length + 1}`;
-
-      // Combined non-segmented streams can be proxied directly (works on Vercel serverless too).
-      // Video-only or segmented (HLS/DASH) tracks route through /api/download so yt-dlp + ffmpeg can mux audio+video.
-      const resolvedDirectUrl =
-        isVideoOnly || isSegmented
-          ? `/api/download?url=${encodeURIComponent(targetUrl)}&formatId=${encodeURIComponent(fmtId)}${isVideoOnly ? '&mergeAudio=true' : ''}`
-          : fmt.url;
-
-      const note = isCombined
-        ? `${fmt.format_note || resolution} • Video + Audio`
-        : isVideoOnly
-        ? `${fmt.format_note || resolution} • Video Only (Auto-Merges Audio via yt-dlp/ffmpeg)`
-        : `${fmt.format_note || 'Audio Only Track'}`;
-
-      formats.push({
-        format_id: fmtId,
-        ext: isVideoOnly || isSegmented ? 'mp4' : fmt.ext || (isAudioOnly ? 'mp3' : 'mp4'),
-        resolution,
-        fps: fmt.fps || null,
-        vcodec: fmt.vcodec || 'none',
-        acodec: fmt.acodec || 'none',
-        filesize: fmt.filesize || fmt.filesize_approx || null,
-        note,
-        direct_url: resolvedDirectUrl,
-        asset_type: isAudioOnly ? 'audio' : 'video',
+        return (b.tbr || b.abr || 0) - (a.tbr || a.abr || 0);
       });
+
+      let addedForSlide = 0;
+      sortedRawFormats.forEach((fmt: any) => {
+        if (isMultiEntry && addedForSlide >= 3) return;
+        if (
+          !fmt.url ||
+          fmt.format_note === 'storyboard' ||
+          fmt.protocol === 'mhtml' ||
+          fmt.ext === 'mhtml' ||
+          ((!fmt.vcodec || fmt.vcodec === 'none') && (!fmt.acodec || fmt.acodec === 'none'))
+        )
+          return;
+
+        const hasVideo = Boolean(fmt.vcodec && fmt.vcodec !== 'none');
+        const hasAudio = Boolean(fmt.acodec && fmt.acodec !== 'none');
+        const isCombined = hasVideo && hasAudio;
+        const isVideoOnly = hasVideo && !hasAudio;
+        const isAudioOnly = !hasVideo && hasAudio;
+        const isSegmented =
+          fmt.protocol === 'm3u8' ||
+          fmt.protocol === 'm3u8_native' ||
+          fmt.protocol === 'http_dash_segments' ||
+          fmt.protocol === 'dash' ||
+          String(fmt.url).includes('.m3u8') ||
+          String(fmt.url).includes('.mpd');
+
+        let resolution = 'Standard';
+        if (isAudioOnly) {
+          const bitrate = fmt.abr || fmt.tbr;
+          resolution = bitrate
+            ? `Audio Only (${Math.round(bitrate)}kbps ${(fmt.ext || 'm4a').toUpperCase()})`
+            : 'Audio Only (Extract MP3/M4A)';
+        } else if (fmt.height) {
+          resolution = `${fmt.height}p`;
+          if (fmt.fps && fmt.fps > 30) resolution += `${fmt.fps}`;
+        } else if (fmt.format_note) {
+          resolution = fmt.format_note;
+        }
+
+        const trackKind = isCombined ? 'av' : isVideoOnly ? 'v' : 'a';
+        const key = `${slideIndex ?? 0}_${trackKind}_${resolution}_${fmt.ext}`;
+        if (seenFormats.has(key)) return;
+        seenFormats.add(key);
+
+        const fmtId = fmt.format_id || `fmt_${formats.length + 1}`;
+        const resolvedDirectUrl =
+          isVideoOnly || isSegmented
+            ? `/api/download?url=${encodeURIComponent(entryUrl)}&formatId=${encodeURIComponent(fmtId)}${isVideoOnly ? '&mergeAudio=true' : ''}`
+            : fmt.url;
+
+        const note = isCombined
+          ? `${slidePrefix}${fmt.format_note || resolution} • Video + Audio`
+          : isVideoOnly
+          ? `${slidePrefix}${fmt.format_note || resolution} • Video Only (Auto-Merges Audio via yt-dlp/ffmpeg)`
+          : `${slidePrefix}${fmt.format_note || 'Audio Only Track'}`;
+
+        formats.push({
+          format_id: isMultiEntry ? `s${slideIndex}_${fmtId}` : fmtId,
+          ext: isVideoOnly || isSegmented ? 'mp4' : fmt.ext || (isAudioOnly ? 'mp3' : 'mp4'),
+          resolution: `${slidePrefix}${resolution}`,
+          fps: fmt.fps || null,
+          vcodec: fmt.vcodec || 'none',
+          acodec: fmt.acodec || 'none',
+          filesize: fmt.filesize || fmt.filesize_approx || null,
+          note,
+          direct_url: resolvedDirectUrl,
+          asset_type: isAudioOnly ? 'audio' : 'video',
+        });
+        addedForSlide++;
+      });
+
+      if (entry.thumbnail && !seenImgUrls.has(entry.thumbnail)) {
+        seenImgUrls.add(entry.thumbnail);
+        images.push({
+          format_id: `img_thumb_${images.length + 1}`,
+          ext: 'jpg',
+          resolution: isMultiEntry ? `Slide ${slideIndex} Cover` : 'High Res Thumbnail',
+          vcodec: 'none',
+          acodec: 'none',
+          direct_url: entry.thumbnail,
+          asset_type: 'image',
+          note: isMultiEntry ? `Slide ${slideIndex} Thumbnail` : 'Header OpenGraph Image',
+        });
+      }
+    };
+
+    entries.forEach((entry, idx) => {
+      extractEntryFormats(entry, isMultiEntry ? idx + 1 : undefined);
     });
 
     // If yt-dlp only returned video-only or segmented streams (no pre-merged combined video+audio),
@@ -421,23 +451,6 @@ async function getYtDlpInfo(targetUrl: string, browserCookie?: string) {
       }
     }
 
-    const images: any[] = [];
-    const seenImgUrls = new Set<string>();
-
-    if (parsed.thumbnail) {
-      seenImgUrls.add(parsed.thumbnail);
-      images.push({
-        format_id: 'img_thumb_main',
-        ext: 'jpg',
-        resolution: 'High Res Thumbnail',
-        vcodec: 'none',
-        acodec: 'none',
-        direct_url: parsed.thumbnail,
-        asset_type: 'image',
-        note: 'Header OpenGraph Image',
-      });
-    }
-
     if (Array.isArray(parsed.thumbnails)) {
       parsed.thumbnails
         .filter((t: any) => {
@@ -465,12 +478,12 @@ async function getYtDlpInfo(targetUrl: string, browserCookie?: string) {
     }
 
     return {
-      title: parsed.title,
-      description: parsed.description || '',
-      extracted_text: parsed.description || '',
+      title: parsed.title || entries[0]?.title || 'Media Stream',
+      description: parsed.description || entries[0]?.description || '',
+      extracted_text: parsed.description || entries[0]?.description || '',
       thumbnail: parsed.thumbnail || (images.length > 0 ? images[0].direct_url : undefined),
-      duration: parsed.duration || null,
-      uploader: parsed.uploader || parsed.channel || 'Media Source',
+      duration: parsed.duration || entries[0]?.duration || null,
+      uploader: parsed.uploader || parsed.channel || entries[0]?.uploader || 'Media Source',
       site_name: parsed.extractor_key || parsed.extractor || 'Video Platform',
       formats,
       images,
@@ -826,330 +839,6 @@ async function getTwitterFallbackInfo(targetUrl: string) {
   return null;
 }
 
-// Dedicated TikTok Fallback Resolver
-async function getTikTokFallbackInfo(targetUrl: string) {
-  try {
-    const apiReqUrl = `https://www.tikwm.com/api/?url=${encodeURIComponent(targetUrl)}`;
-    const res = await fetch(apiReqUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'application/json',
-      },
-      cache: 'no-store',
-    }).catch(() => null);
-
-    if (res && res.ok) {
-      const data = await res.json().catch(() => null);
-      if (data && data.data) {
-        const d = data.data;
-        const title = d.title || 'TikTok Video';
-        const uploader = d.author?.nickname || d.author?.unique_id || 'TikTok Creator';
-        const rawCover = d.cover || d.origin_cover || d.dynamic_cover;
-        const thumbnail = rawCover ? (rawCover.startsWith('//') ? `https:${rawCover}` : rawCover) : undefined;
-        
-        const formats: any[] = [];
-        if (d.play) {
-          const directPlay = d.play.startsWith('//') ? `https:${d.play}` : d.play;
-          formats.push({
-            format_id: 'tiktok_hd_no_watermark',
-            ext: 'mp4',
-            resolution: 'HD Video (No Watermark)',
-            vcodec: 'h264',
-            acodec: 'aac',
-            direct_url: directPlay,
-            asset_type: 'video',
-            note: 'High-Res MP4 Video without Watermark',
-          });
-        }
-        if (d.wmplay) {
-          const wmPlay = d.wmplay.startsWith('//') ? `https:${d.wmplay}` : d.wmplay;
-          formats.push({
-            format_id: 'tiktok_wm_video',
-            ext: 'mp4',
-            resolution: 'Standard Video (With Watermark)',
-            vcodec: 'h264',
-            acodec: 'aac',
-            direct_url: wmPlay,
-            asset_type: 'video',
-            note: 'Original TikTok Video',
-          });
-        }
-        if (d.music) {
-          const musicPlay = d.music.startsWith('//') ? `https:${d.music}` : d.music;
-          formats.push({
-            format_id: 'tiktok_music_mp3',
-            ext: 'mp3',
-            resolution: 'Audio Only (Extract MP3)',
-            vcodec: 'none',
-            acodec: 'mp3',
-            direct_url: musicPlay,
-            asset_type: 'audio',
-            note: 'Original Audio Track MP3',
-          });
-        }
-
-        const images: any[] = [];
-        if (thumbnail) {
-          images.push({
-            format_id: 'tiktok_cover_img',
-            ext: 'jpg',
-            resolution: 'Original Cover Image',
-            vcodec: 'none',
-            acodec: 'none',
-            direct_url: thumbnail,
-            asset_type: 'image',
-            note: 'TikTok Video Poster Thumbnail',
-          });
-        }
-
-        if (formats.length > 0) {
-          return {
-            title,
-            description: title,
-            extracted_text: title,
-            thumbnail,
-            duration: d.duration || null,
-            uploader: `TikTok • ${uploader}`,
-            site_name: 'TikTok',
-            formats,
-            images,
-          };
-        }
-      }
-    }
-  } catch (err) {
-    console.error('TikTok fallback resolver error:', err);
-  }
-  return null;
-}
-
-// Dedicated Instagram Fallback Resolver
-async function getInstagramFallbackInfo(targetUrl: string) {
-  try {
-    let cleanUrl = targetUrl.split('?')[0].replace(/\/+$/, '');
-    const isProfile = !cleanUrl.includes('/p/') && !cleanUrl.includes('/reel/') && !cleanUrl.includes('/tv/');
-    
-    let username = '';
-    let postId = '';
-
-    if (isProfile) {
-      const parts = cleanUrl.split('/').filter(Boolean);
-      username = parts[parts.length - 1].replace('@', '');
-    } else {
-      const parts = cleanUrl.split('/').filter(Boolean);
-      postId = parts[parts.length - 1];
-    }
-
-    let title = isProfile ? `@${username} Instagram Profile` : `Instagram Post (${postId})`;
-    let description = '';
-    let uploader = username ? `Instagram • @${username}` : 'Instagram';
-    const images: any[] = [];
-    const formats: any[] = [];
-    const seenUrls = new Set<string>();
-    const seenFilenames = new Set<string>();
-
-    const addImage = (rawImgUrl: string, note: string) => {
-      if (!rawImgUrl) return;
-      let absUrl = rawImgUrl
-        .replace(/\\\//g, '/')
-        .replace(/\\u0026/g, '&')
-        .replace(/&amp;/g, '&')
-        .replace(/\\u00253D/gi, '=')
-        .replace(/\\u002526/gi, '&');
-
-      if (absUrl.startsWith('//')) absUrl = `https:${absUrl}`;
-      if (seenUrls.has(absUrl)) return;
-      seenUrls.add(absUrl);
-
-      try {
-        const urlObj = new URL(absUrl);
-        const segments = urlObj.pathname.split('/');
-        const filename = segments[segments.length - 1];
-        if (filename && filename.includes('.jpg')) {
-          if (seenFilenames.has(filename)) return;
-          seenFilenames.add(filename);
-        }
-      } catch (e) {}
-
-      // Filter static assets and domain-only URLs
-      if (
-        absUrl.includes('rsrc.php') ||
-        absUrl.includes('/rsrc/') ||
-        absUrl.includes('static.cdninstagram.com') ||
-        absUrl.endsWith('.com') ||
-        absUrl.endsWith('.com/') ||
-        absUrl.length < 35
-      )
-        return;
-
-      // Proxy Instagram CDN images to prevent hotlink 403 Forbidden broken images in UI
-      const proxiedUrl = `/api/download?directUrl=${encodeURIComponent(absUrl)}`;
-
-      images.push({
-        format_id: `ig_img_${images.length + 1}`,
-        ext: 'jpg',
-        resolution: 'High Res Asset',
-        vcodec: 'none',
-        acodec: 'none',
-        direct_url: proxiedUrl,
-        asset_type: 'image',
-        note,
-      });
-    };
-
-    // 1. Try Instagram Web API
-    if (isProfile && username) {
-      try {
-        const apiRes = await fetch(`https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            'X-IG-App-ID': '936619743392459',
-            'Accept': '*/*',
-            'Accept-Language': 'en-US,en;q=0.9',
-            'Referer': `https://www.instagram.com/${username}/`,
-          },
-          cache: 'no-store',
-        });
-
-        if (apiRes.ok) {
-          const data = await apiRes.json().catch(() => null);
-          const user = data?.data?.user;
-          if (user) {
-            title = user.full_name ? `${user.full_name} (@${username})` : `@${username} Instagram Account`;
-            description = user.biography || `Instagram Account @${username} with ${user.edge_owner_to_timeline_media?.count || 0} posts`;
-            uploader = `Instagram • @${username}`;
-
-            const avatar = user.profile_pic_url_hd || user.profile_pic_url;
-            if (avatar) addImage(avatar, 'Profile Picture HD');
-
-            const edges = user.edge_owner_to_timeline_media?.edges || [];
-            edges.forEach((edge: any, idx: number) => {
-              const node = edge.node;
-              if (node) {
-                const imgUrl = node.display_url || node.thumbnail_src;
-                const caption = node.edge_media_to_caption?.edges?.[0]?.node?.text || `Instagram Post ${idx + 1}`;
-                if (imgUrl) addImage(imgUrl, caption.length > 50 ? `${caption.slice(0, 50)}...` : caption);
-
-                if (node.is_video && node.video_url) {
-                  formats.push({
-                    format_id: `ig_vid_${formats.length + 1}`,
-                    ext: 'mp4',
-                    resolution: node.dimensions ? `${node.dimensions.width}x${node.dimensions.height}` : 'HD Video',
-                    vcodec: 'h264',
-                    acodec: 'aac',
-                    direct_url: `/api/download?directUrl=${encodeURIComponent(node.video_url)}`,
-                    asset_type: 'video',
-                    note: caption.length > 50 ? `${caption.slice(0, 50)}...` : caption,
-                  });
-                }
-              }
-            });
-          }
-        }
-      } catch (e) {
-        console.error('IG web_profile_info error:', e);
-      }
-    }
-
-    // 2. Fallback Scraper via Embed & Direct HTML
-    if (images.length === 0) {
-      const fetchUrls = isProfile ? [
-        `https://www.instagram.com/${username}/embed/`,
-        `https://www.instagram.com/${username}/`
-      ] : [
-        `https://www.instagram.com/p/${postId}/embed/captioned/`,
-        `https://www.instagram.com/p/${postId}/`
-      ];
-
-      for (const fUrl of fetchUrls) {
-        try {
-          const res = await fetch(fUrl, {
-            headers: {
-              'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1',
-              'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-            },
-            cache: 'no-store',
-          });
-
-          if (res.ok) {
-            const html = await res.text();
-
-            const ogImg = html.match(/meta\s+(?:property|name)="og:image"\s+content="([^"]+)"/i)?.[1] ||
-                          html.match(/meta\s+content="([^"]+)"\s+(?:property|name)="og:image"/i)?.[1];
-            if (ogImg) addImage(ogImg, 'Header / Avatar Image');
-
-            const ogTitle = html.match(/meta\s+(?:property|name)="og:title"\s+content="([^"]+)"/i)?.[1] ||
-                          html.match(/meta\s+content="([^"]+)"\s+(?:property|name)="og:title"/i)?.[1];
-            if (ogTitle) {
-              const cleanTitle = ogTitle
-                .replace(/&quot;/g, '"')
-                .replace(/&#039;/g, "'")
-                .replace(/&#39;/g, "'")
-                .replace(/&amp;/g, '&')
-                .replace(/&lt;/g, '<')
-                .replace(/&gt;/g, '>');
-              if (!isProfile || title.startsWith('@')) title = cleanTitle;
-            }
-
-            const ogDesc = html.match(/meta\s+(?:property|name)="og:description"\s+content="([^"]+)"/i)?.[1] ||
-                          html.match(/meta\s+content="([^"]+)"\s+(?:property|name)="og:description"/i)?.[1];
-            if (ogDesc && !description) {
-              description = ogDesc
-                .replace(/&quot;/g, '"')
-                .replace(/&#039;/g, "'")
-                .replace(/&#39;/g, "'")
-                .replace(/&amp;/g, '&')
-                .replace(/&lt;/g, '<')
-                .replace(/&gt;/g, '>');
-            }
-
-            const rawUrlMatches = html.match(/https?:\\?\/\\?\/[^\s"'\\]*(?:scontent|fbcdn)[^\s"'\\]*/gi) || [];
-            for (const raw of rawUrlMatches) {
-              let u = raw.replace(/\\\/|\\u002f/gi, '/').replace(/\\u0026/gi, '&').replace(/&amp;/gi, '&');
-              if ((u.includes('scontent') || u.includes('fbcdn.net')) && !u.includes('rsrc.php') && !u.includes('static.cdninstagram.com') && u.length > 40) {
-                addImage(u, isProfile ? `Instagram Feed Media ${images.length + 1}` : `Instagram Post Media ${images.length + 1}`);
-              }
-            }
-          }
-        } catch (e) {
-          console.error(`IG HTML fetch error for ${fUrl}:`, e);
-        }
-      }
-    }
-
-    if (images.length > 0 || formats.length > 0) {
-      return {
-        title,
-        description: description || `Instagram ${isProfile ? 'Profile & Feed' : 'Media Post'} for ${username || postId}`,
-        extracted_text: description || `Extracted ${images.length} images from Instagram.`,
-        thumbnail: images.length > 0 ? images[0].direct_url : undefined,
-        duration: null,
-        uploader,
-        site_name: 'Instagram',
-        formats,
-        images,
-      };
-    }
-
-    if (isProfile) {
-      return {
-        title: `@${username} Instagram Profile`,
-        description: `Instagram requires authentication to download full account profile feeds. Please select your browser (Chrome/Edge/Firefox) in the Auth Settings or paste a direct Instagram Post or Reel URL (e.g. instagram.com/p/...).`,
-        extracted_text: `Instagram Account @${username}. Extractions for entire profiles require browser cookies or direct post URLs.`,
-        thumbnail: undefined,
-        duration: null,
-        uploader: `Instagram • @${username}`,
-        site_name: 'Instagram Profile',
-        formats: [],
-        images: [],
-      };
-    }
-  } catch (err) {
-    console.error('Instagram fallback resolver error:', err);
-  }
-  return null;
-}
-
 export async function GET(request: Request) {
   try {
     const requestUrl = request.url || 'http://localhost';
@@ -1362,13 +1051,16 @@ export async function GET(request: Request) {
       domain.includes('youtu.be') ||
       domain.includes('tiktok.com') ||
       domain.includes('instagram.com') ||
+      domain.includes('instagr.am') ||
       domain.includes('twitter.com') ||
       domain.includes('x.com') ||
       domain.includes('vimeo.com') ||
       domain.includes('twitch.tv') ||
       domain.includes('facebook.com') ||
+      domain.includes('fb.watch') ||
       domain.includes('dailymotion.com') ||
       domain.includes('reddit.com') ||
+      domain.includes('redd.it') ||
       domain.includes('v.redd.it') ||
       domain.includes('soundcloud.com') ||
       domain.includes('bandcamp.com') ||
@@ -1380,6 +1072,8 @@ export async function GET(request: Request) {
       domain.includes('mixcloud.com') ||
       domain.includes('audiomack.com') ||
       domain.includes('threads.net') ||
+      domain.includes('threads.com') ||
+      domain.includes('bsky.app') ||
       domain.includes('linkedin.com') ||
       domain.includes('tumblr.com') ||
       domain.includes('vk.com') ||
@@ -1478,6 +1172,53 @@ export async function GET(request: Request) {
       }
     }
 
+    // Dedicated Instagram GraphQL Resolver (Reels, Posts, Carousels — works serverless on Vercel with zero auth!)
+    // If a Reel/TV link fails to return video formats here, fall through to yt-dlp before falling back to images.
+    let cachedIgFallback: any = null;
+    const isInstagramUrl =
+      domain.includes('instagram.com') ||
+      domain.includes('instagr.am') ||
+      url.includes('instagram.com') ||
+      url.includes('instagr.am');
+    if (isInstagramUrl) {
+      const igData = await extractInstagramMedia(url);
+      const expectsVideo = /\/(reel|reels|tv)\//i.test(url);
+      if (igData) {
+        const hasVideo = igData.formats.some((f) => f.asset_type === 'video');
+        if (hasVideo || (!expectsVideo && igData.images.length > 0)) {
+          return guardedJsonResponse(
+            {
+              ...igData,
+              security: {
+                ...security,
+                category: 'media_stream',
+              },
+            },
+            url
+          );
+        }
+        // Keep image-only result as last-resort fallback after yt-dlp
+        cachedIgFallback = igData;
+      }
+    }
+
+    // Dedicated Bluesky Fast Resolver (Multi-image carousels & HLS videos via public ATProto API)
+    if (domain.includes('bsky.app')) {
+      const bskyData = await extractBlueskyMedia(url);
+      if (bskyData) {
+        return guardedJsonResponse(
+          {
+            ...bskyData,
+            security: {
+              ...security,
+              category: 'media_stream',
+            },
+          },
+          url
+        );
+      }
+    }
+
     if (isMediaStream || !isAppStore) {
       const ytData = await getYtDlpInfo(url, browserCookie);
       if (ytData) {
@@ -1523,9 +1264,9 @@ export async function GET(request: Request) {
         }
       }
 
-      // Dedicated TikTok Fallback Extractor
+      // Dedicated TikTok Fallback Extractor (HD video + audio + multi-photo carousels)
       if (domain.includes('tiktok.com') || url.includes('tiktok.com')) {
-        const tiktokData = await getTikTokFallbackInfo(url);
+        const tiktokData = await extractTikTokMedia(url);
         if (tiktokData && (tiktokData.formats?.length > 0 || tiktokData.images?.length > 0)) {
           return guardedJsonResponse(
             {
@@ -1540,13 +1281,78 @@ export async function GET(request: Request) {
         }
       }
 
-      // Dedicated Instagram Fallback Extractor
-      if (domain.includes('instagram.com') || url.includes('instagram.com')) {
-        const instagramData = await getInstagramFallbackInfo(url);
-        if (instagramData) {
+      // Dedicated Instagram Last-Resort Fallback (if GraphQL + yt-dlp both missed video)
+      if (isInstagramUrl && cachedIgFallback) {
+        return guardedJsonResponse(
+          {
+            ...cachedIgFallback,
+            security: {
+              ...security,
+              category: 'media_stream',
+            },
+          },
+          url
+        );
+      }
+
+      // Dedicated Reddit Fallback Extractor (v.redd.it video + multi-image galleries)
+      if (domain.includes('reddit.com') || domain.includes('redd.it')) {
+        const redditData = await extractRedditMedia(url);
+        if (redditData) {
           return guardedJsonResponse(
             {
-              ...instagramData,
+              ...redditData,
+              security: {
+                ...security,
+                category: 'media_stream',
+              },
+            },
+            url
+          );
+        }
+      }
+
+      // Dedicated Pinterest Fallback Extractor (Video pins, Idea carousels, full-res originals)
+      if (domain.includes('pinterest.com') || domain.includes('pin.it')) {
+        const pinData = await extractPinterestMedia(url);
+        if (pinData) {
+          return guardedJsonResponse(
+            {
+              ...pinData,
+              security: {
+                ...security,
+                category: 'media_stream',
+              },
+            },
+            url
+          );
+        }
+      }
+
+      // Dedicated Facebook Fallback Extractor (HD/SD Reels & Watch videos)
+      if (domain.includes('facebook.com') || domain.includes('fb.watch')) {
+        const fbData = await extractFacebookMedia(url);
+        if (fbData) {
+          return guardedJsonResponse(
+            {
+              ...fbData,
+              security: {
+                ...security,
+                category: 'media_stream',
+              },
+            },
+            url
+          );
+        }
+      }
+
+      // Dedicated Vimeo Fallback Extractor (Progressive MP4 + HLS)
+      if (domain.includes('vimeo.com')) {
+        const vimeoData = await extractVimeoMedia(url);
+        if (vimeoData) {
+          return guardedJsonResponse(
+            {
+              ...vimeoData,
               security: {
                 ...security,
                 category: 'media_stream',

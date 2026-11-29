@@ -94,14 +94,24 @@ pub async fn get_media_info(
         ));
     }
 
-    // 2. Engine 1: Dedicated Instagram resolver
-    if clean_url.contains("instagram.com") || clean_url.contains("instagr.am") {
+    // 2. Engine 1: Dedicated Instagram resolver (GraphQL Reels/Posts/Carousels + Embed fallback)
+    // If a Reel/TV link returns 0 video formats, fall through to yt-dlp before using thumbnail-only fallback.
+    let mut cached_ig_fallback: Option<MediaInfo> = None;
+    let is_instagram = clean_url.contains("instagram.com") || clean_url.contains("instagr.am");
+    if is_instagram {
         if let Ok(info) = fetch_instagram_info(clean_url, &security_report).await {
-            return Ok(info);
+            let expects_video = clean_url.contains("/reel/")
+                || clean_url.contains("/reels/")
+                || clean_url.contains("/tv/");
+            let has_video = info.formats.iter().any(|f| f.asset_type == "video");
+            if has_video || (!expects_video && !info.images.is_empty()) {
+                return Ok(info);
+            }
+            cached_ig_fallback = Some(info);
         }
     }
 
-    // 3. Engine 2: Dedicated Twitter / X resolver (fast direct MP4 stream extraction)
+    // 3. Engine 2: Dedicated Twitter / X resolver (fast direct MP4 stream + photo carousel extraction)
     if clean_url.contains("twitter.com") || clean_url.contains("x.com") {
         if let Ok(info) = fetch_twitter_info(clean_url, &security_report).await {
             return Ok(info);
@@ -113,6 +123,18 @@ pub async fn get_media_info(
         if let Ok(info) = fetch_yt_dlp_info(&app_handle, clean_url, &security_report, cookie).await {
             return Ok(info);
         }
+    }
+
+    // Dedicated TikTok fallback (HD video + audio + multi-photo slideshow carousels)
+    if clean_url.contains("tiktok.com") {
+        if let Ok(info) = fetch_tiktok_info(clean_url, &security_report).await {
+            return Ok(info);
+        }
+    }
+
+    // If Instagram yt-dlp also failed, return the cached image/fallback result if we have one
+    if let Some(ig_info) = cached_ig_fallback {
+        return Ok(ig_info);
     }
 
     // Dedicated YouTube fallback: if it's YouTube, try oEmbed + CDN stream resolver
@@ -299,6 +321,49 @@ async fn fetch_twitter_info(
         }
     }
 
+    // Extract Photos / Multi-Image Carousels from tweet & quote tweet
+    let photos = tweet
+        .get("media")
+        .and_then(|m| m.get("photos"))
+        .and_then(|p| p.as_array())
+        .or_else(|| {
+            tweet
+                .get("quote")
+                .and_then(|q| q.get("media"))
+                .and_then(|m| m.get("photos"))
+                .and_then(|p| p.as_array())
+        })
+        .unwrap_or(&empty_arr);
+
+    for (p_idx, photo) in photos.iter().enumerate() {
+        if let Some(p_url) = photo.get("url").and_then(|u| u.as_str()) {
+            if !seen_urls.contains(p_url) {
+                seen_urls.insert(p_url.to_string());
+                let w = photo.get("width").and_then(|v| v.as_u64());
+                let h = photo.get("height").and_then(|v| v.as_u64());
+                let res_label = match (w, h) {
+                    (Some(width), Some(height)) => format!("{}x{}", width, height),
+                    _ => "High Res Photo".to_string(),
+                };
+                if primary_thumb.is_none() {
+                    primary_thumb = Some(p_url.to_string());
+                }
+                images_list.push(FormatInfo {
+                    format_id: format!("tw_photo_{}", p_idx + 1),
+                    ext: "jpg".to_string(),
+                    resolution: res_label,
+                    fps: None,
+                    vcodec: "none".to_string(),
+                    acodec: "none".to_string(),
+                    filesize: None,
+                    note: Some(format!("Twitter Photo {}", p_idx + 1)),
+                    direct_url: Some(p_url.to_string()),
+                    asset_type: "image".to_string(),
+                });
+            }
+        }
+    }
+
     if let Some(avatar) = avatar_url {
         if !seen_urls.contains(avatar) {
             seen_urls.insert(avatar.to_string());
@@ -456,19 +521,538 @@ fn add_instagram_video(
     });
 }
 
+fn instagram_shortcode_to_media_id(shortcode: &str) -> Option<String> {
+    const ALPHABET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    if shortcode.is_empty() || shortcode.len() > 28 {
+        return None;
+    }
+    let mut id: u128 = 0;
+    for ch in shortcode.chars() {
+        let idx = ALPHABET.find(ch)? as u128;
+        id = id.checked_mul(64)?.checked_add(idx)?;
+    }
+    Some(id.to_string())
+}
+
+fn collect_set_cookies(headers: &reqwest::header::HeaderMap, jar: &mut std::collections::HashMap<String, String>) {
+    for val in headers.get_all(reqwest::header::SET_COOKIE) {
+        if let Ok(s) = val.to_str() {
+            if let Some(pair) = s.split(';').next() {
+                if let Some(eq) = pair.find('=') {
+                    let k = pair[..eq].trim().to_string();
+                    let v = pair[eq + 1..].trim().to_string();
+                    if !k.is_empty() {
+                        jar.insert(k, v);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn format_cookie_header(jar: &std::collections::HashMap<String, String>) -> String {
+    jar.iter()
+        .map(|(k, v)| format!("{}={}", k, v))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+async fn fetch_instagram_graphql(
+    shortcode: &str,
+    canonical_url: &str,
+    security_report: &SecurityReport,
+) -> Result<MediaInfo, String> {
+    let media_id = instagram_shortcode_to_media_id(shortcode)
+        .ok_or_else(|| "Invalid Instagram shortcode".to_string())?;
+
+    let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut jar: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+    // Step 1: GET Instagram root for initial cookies + LSD token
+    let home_resp = client
+        .get("https://www.instagram.com/")
+        .header("User-Agent", ua)
+        .header("sec-ch-ua", "\"Chromium\";v=\"146\", \"Not-A.Brand\";v=\"24\", \"Google Chrome\";v=\"146\"")
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", "\"macOS\"")
+        .header("upgrade-insecure-requests", "1")
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("sec-fetch-site", "none")
+        .header("sec-fetch-mode", "navigate")
+        .header("sec-fetch-user", "?1")
+        .header("sec-fetch-dest", "document")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    collect_set_cookies(home_resp.headers(), &mut jar);
+    let home_html = home_resp.text().await.unwrap_or_default();
+
+    let lsd_re = Regex::new(r#""LSD",\[\],\{"token":"([^"]+)""#).unwrap();
+    let lsd = lsd_re
+        .captures(&home_html)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_default();
+
+    // Step 2: GET get_ruling_for_content to populate csrftoken & session cookies
+    let ruling_url = format!(
+        "https://www.instagram.com/api/v1/web/get_ruling_for_content/?content_type=MEDIA&target_id={}",
+        media_id
+    );
+    let ruling_resp = client
+        .get(&ruling_url)
+        .header("User-Agent", ua)
+        .header("sec-ch-ua", "\"Chromium\";v=\"146\", \"Not-A.Brand\";v=\"24\", \"Google Chrome\";v=\"146\"")
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", "\"macOS\"")
+        .header("Accept", "*/*")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("x-ig-app-id", "936619743392459")
+        .header("x-asbd-id", "359341")
+        .header("x-ig-www-claim", "0")
+        .header("Origin", "https://www.instagram.com")
+        .header("Cookie", format_cookie_header(&jar))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    collect_set_cookies(ruling_resp.headers(), &mut jar);
+    let csrf = jar
+        .get("csrftoken")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "No Instagram CSRF token".to_string())?;
+
+    // Step 3: POST /api/graphql with PolarisLoggedOutDesktopWWWPostRootContentQuery
+    let variables = format!("{{\"media_id\":\"{}\"}}", media_id);
+    let form_body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("lsd", &lsd)
+        .append_pair("fb_api_caller_class", "RelayModern")
+        .append_pair("fb_api_req_friendly_name", "PolarisLoggedOutDesktopWWWPostRootContentQuery")
+        .append_pair("server_timestamps", "true")
+        .append_pair("variables", &variables)
+        .append_pair("doc_id", "27130156389949648")
+        .finish();
+
+    let gql_resp = client
+        .post("https://www.instagram.com/api/graphql")
+        .header("User-Agent", ua)
+        .header("sec-ch-ua", "\"Chromium\";v=\"146\", \"Not-A.Brand\";v=\"24\", \"Google Chrome\";v=\"146\"")
+        .header("sec-ch-ua-mobile", "?0")
+        .header("sec-ch-ua-platform", "\"macOS\"")
+        .header("Accept", "*/*")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("x-ig-app-id", "936619743392459")
+        .header("x-asbd-id", "359341")
+        .header("x-ig-www-claim", "0")
+        .header("Origin", "https://www.instagram.com")
+        .header("x-fb-friendly-name", "PolarisLoggedOutDesktopWWWPostRootContentQuery")
+        .header("x-csrftoken", &csrf)
+        .header("x-fb-lsd", &lsd)
+        .header("x-requested-with", "XMLHttpRequest")
+        .header("Referer", canonical_url)
+        .header("Cookie", format_cookie_header(&jar))
+        .body(form_body)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let raw_text = gql_resp.text().await.map_err(|e| e.to_string())?;
+    let trimmed = raw_text.trim().trim_start_matches("for (;;);");
+    if trimmed.starts_with('<') {
+        return Err("Instagram returned HTML instead of GraphQL JSON".to_string());
+    }
+    let first_line = trimmed.lines().next().unwrap_or("");
+    let parsed: serde_json::Value = serde_json::from_str(first_line).map_err(|e| e.to_string())?;
+
+    let info = parsed
+        .pointer("/data/xig_polaris_media/if_not_gated_logged_out")
+        .ok_or_else(|| "Instagram media payload unavailable".to_string())?;
+
+    let username = info.pointer("/user/username").and_then(|v| v.as_str()).unwrap_or("");
+    let full_name = info.pointer("/user/full_name").and_then(|v| v.as_str()).unwrap_or("");
+    let caption = info.pointer("/caption/text").and_then(|v| v.as_str()).unwrap_or("");
+
+    let uploader = if !username.is_empty() {
+        if !full_name.is_empty() {
+            format!("Instagram • {} (@{})", full_name, username)
+        } else {
+            format!("Instagram • @{}", username)
+        }
+    } else {
+        "Instagram".to_string()
+    };
+
+    let title = if !caption.is_empty() {
+        let chars: Vec<char> = caption.chars().collect();
+        if chars.len() > 90 {
+            format!("{}...", chars[..90].iter().collect::<String>())
+        } else {
+            caption.to_string()
+        }
+    } else if !full_name.is_empty() {
+        format!("{} on Instagram", full_name)
+    } else {
+        format!("Instagram Media ({})", shortcode)
+    };
+
+    let mut formats_list: Vec<FormatInfo> = Vec::new();
+    let mut images_list: Vec<FormatInfo> = Vec::new();
+    let mut seen_urls = std::collections::HashSet::new();
+
+    let mut extract_item = |item: &serde_json::Value, slide_idx: Option<usize>| {
+        let orig_w = item.get("original_width").and_then(|v| v.as_u64());
+        let orig_h = item.get("original_height").and_then(|v| v.as_u64());
+        let slide_prefix = slide_idx.map(|i| format!("Slide {} • ", i)).unwrap_or_default();
+
+        let mut item_has_video = false;
+        if let Some(vids) = item.get("video_versions").and_then(|v| v.as_array()) {
+            let mut sorted: Vec<&serde_json::Value> = vids.iter().collect();
+            sorted.sort_by(|a, b| {
+                let area_a = a.get("width").and_then(|v| v.as_u64()).unwrap_or(0)
+                    * a.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                let area_b = b.get("width").and_then(|v| v.as_u64()).unwrap_or(0)
+                    * b.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                area_b.cmp(&area_a).then_with(|| {
+                    a.get("type")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(999)
+                        .cmp(&b.get("type").and_then(|v| v.as_u64()).unwrap_or(999))
+                })
+            });
+
+            let mut v_added = 0;
+            for v in sorted {
+                if let Some(raw_u) = v.get("url").and_then(|u| u.as_str()) {
+                    let clean_u = clean_instagram_media_url(raw_u);
+                    if clean_u.len() < 30 || seen_urls.contains(&clean_u) {
+                        continue;
+                    }
+                    seen_urls.insert(clean_u.clone());
+                    item_has_video = true;
+                    v_added += 1;
+
+                    let vw = v.get("width").and_then(|x| x.as_u64()).or(orig_w);
+                    let vh = v.get("height").and_then(|x| x.as_u64()).or(orig_h);
+                    let dim = match (vw, vh) {
+                        (Some(w), Some(h)) => format!(" ({}x{})", w, h),
+                        _ => String::new(),
+                    };
+                    let q_label = if v_added == 1 {
+                        format!("{}HD Video{}", slide_prefix, dim)
+                    } else {
+                        format!("{}Video Quality {}{}", slide_prefix, v_added, dim)
+                    };
+
+                    let fid = format!("ig_vid_{}", formats_list.len() + 1);
+                    formats_list.push(FormatInfo {
+                        format_id: fid.clone(),
+                        ext: "mp4".to_string(),
+                        resolution: q_label.clone(),
+                        fps: Some(30.0),
+                        vcodec: "h264".to_string(),
+                        acodec: "aac".to_string(),
+                        filesize: None,
+                        note: Some(format!("{}Instagram MP4 (Video + Audio)", slide_prefix)),
+                        direct_url: Some(clean_u.clone()),
+                        asset_type: "video".to_string(),
+                    });
+
+                    if v_added == 1 {
+                        formats_list.push(FormatInfo {
+                            format_id: format!("{}_audio", fid),
+                            ext: "mp3".to_string(),
+                            resolution: format!("{}Audio Only (MP3 Track)", slide_prefix),
+                            fps: None,
+                            vcodec: "none".to_string(),
+                            acodec: "mp3".to_string(),
+                            filesize: None,
+                            note: Some(format!("{}Extracted Audio Track", slide_prefix)),
+                            direct_url: Some(clean_u),
+                            asset_type: "audio".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Best candidate full-res image / video cover poster
+        if let Some(cands) = item
+            .pointer("/image_versions2/candidates")
+            .and_then(|c| c.as_array())
+        {
+            if let Some(best) = cands.iter().max_by_key(|c| {
+                c.get("width").and_then(|v| v.as_u64()).unwrap_or(0)
+                    * c.get("height").and_then(|v| v.as_u64()).unwrap_or(0)
+            }) {
+                if let Some(raw_img) = best.get("url").and_then(|u| u.as_str()) {
+                    let clean_img = clean_instagram_media_url(raw_img);
+                    if clean_img.len() > 30 && !seen_urls.contains(&clean_img) {
+                        seen_urls.insert(clean_img.clone());
+                        let iw = best.get("width").and_then(|v| v.as_u64()).or(orig_w);
+                        let ih = best.get("height").and_then(|v| v.as_u64()).or(orig_h);
+                        let res_label = match (iw, ih) {
+                            (Some(w), Some(h)) => format!("{}x{}", w, h),
+                            _ => "Original HD Image".to_string(),
+                        };
+                        let note = if item_has_video {
+                            format!("{}Video Cover Poster", slide_prefix)
+                        } else {
+                            format!("{}Original Full-Res Photo", slide_prefix)
+                        };
+                        images_list.push(FormatInfo {
+                            format_id: format!("ig_img_{}", images_list.len() + 1),
+                            ext: "jpg".to_string(),
+                            resolution: res_label,
+                            fps: None,
+                            vcodec: "none".to_string(),
+                            acodec: "none".to_string(),
+                            filesize: None,
+                            note: Some(note),
+                            direct_url: Some(clean_img),
+                            asset_type: "image".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    };
+
+    if let Some(slides) = info.get("carousel_media").and_then(|c| c.as_array()) {
+        if !slides.is_empty() {
+            for (idx, slide) in slides.iter().enumerate() {
+                extract_item(slide, Some(idx + 1));
+            }
+        } else {
+            extract_item(info, None);
+        }
+    } else {
+        extract_item(info, None);
+    }
+
+    if formats_list.is_empty() && images_list.is_empty() {
+        return Err("No Instagram media items in GraphQL payload".to_string());
+    }
+
+    let primary_thumb = images_list.first().and_then(|i| i.direct_url.clone());
+
+    Ok(MediaInfo {
+        title,
+        description: Some(if caption.is_empty() {
+            format!("Instagram media by {}", uploader)
+        } else {
+            caption.to_string()
+        }),
+        thumbnail: primary_thumb,
+        duration: info.get("video_duration").and_then(|d| d.as_f64()),
+        uploader: Some(uploader),
+        site_name: Some("Instagram".to_string()),
+        formats: formats_list,
+        images: images_list,
+        security: security_report.clone(),
+    })
+}
+
+async fn fetch_tiktok_info(
+    url: &str,
+    security_report: &SecurityReport,
+) -> Result<MediaInfo, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let api_url = format!(
+        "https://www.tikwm.com/api/?url={}&hd=1",
+        url::form_urlencoded::byte_serialize(url.as_bytes()).collect::<String>()
+    );
+    let resp = client.get(&api_url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("TikWM returned HTTP {}", resp.status()));
+    }
+    let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    let d = json.get("data").ok_or_else(|| "No TikTok data".to_string())?;
+
+    let fix = |raw: &str| {
+        if raw.starts_with("//") {
+            format!("https:{}", raw)
+        } else {
+            raw.to_string()
+        }
+    };
+
+    let title = d.get("title").and_then(|v| v.as_str()).unwrap_or("TikTok Media").to_string();
+    let uploader = d
+        .pointer("/author/nickname")
+        .or_else(|| d.pointer("/author/unique_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("TikTok Creator");
+    let thumb = d
+        .get("origin_cover")
+        .or_else(|| d.get("cover"))
+        .and_then(|v| v.as_str())
+        .map(fix);
+
+    let mut formats_list = Vec::new();
+    let mut images_list = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Some(hd) = d.get("hdplay").and_then(|v| v.as_str()) {
+        let u = fix(hd);
+        if !u.is_empty() && seen.insert(u.clone()) {
+            formats_list.push(FormatInfo {
+                format_id: "tiktok_hd_no_wm".to_string(),
+                ext: "mp4".to_string(),
+                resolution: "1080p Full HD (No Watermark)".to_string(),
+                fps: Some(30.0),
+                vcodec: "h264".to_string(),
+                acodec: "aac".to_string(),
+                filesize: d.get("hd_size").and_then(|v| v.as_u64()),
+                note: Some("Full HD MP4 without Watermark".to_string()),
+                direct_url: Some(u),
+                asset_type: "video".to_string(),
+            });
+        }
+    }
+    if let Some(play) = d.get("play").and_then(|v| v.as_str()) {
+        let u = fix(play);
+        if !u.is_empty() && seen.insert(u.clone()) {
+            formats_list.push(FormatInfo {
+                format_id: "tiktok_play_no_wm".to_string(),
+                ext: "mp4".to_string(),
+                resolution: "HD Video (No Watermark)".to_string(),
+                fps: Some(30.0),
+                vcodec: "h264".to_string(),
+                acodec: "aac".to_string(),
+                filesize: d.get("size").and_then(|v| v.as_u64()),
+                note: Some("MP4 Video without Watermark".to_string()),
+                direct_url: Some(u),
+                asset_type: "video".to_string(),
+            });
+        }
+    }
+    if let Some(music) = d.get("music").and_then(|v| v.as_str()) {
+        let u = fix(music);
+        if !u.is_empty() {
+            formats_list.push(FormatInfo {
+                format_id: "tiktok_music_mp3".to_string(),
+                ext: "mp3".to_string(),
+                resolution: "Audio Only (MP3 Track)".to_string(),
+                fps: None,
+                vcodec: "none".to_string(),
+                acodec: "mp3".to_string(),
+                filesize: None,
+                note: Some("Original TikTok Audio Track".to_string()),
+                direct_url: Some(u),
+                asset_type: "audio".to_string(),
+            });
+        }
+    }
+
+    if let Some(slides) = d.get("images").and_then(|v| v.as_array()) {
+        for (idx, s) in slides.iter().enumerate() {
+            if let Some(raw_img) = s.as_str() {
+                let u = fix(raw_img);
+                if !u.is_empty() && seen.insert(u.clone()) {
+                    images_list.push(FormatInfo {
+                        format_id: format!("tiktok_slide_{}", idx + 1),
+                        ext: "jpg".to_string(),
+                        resolution: "Original HD Slide".to_string(),
+                        fps: None,
+                        vcodec: "none".to_string(),
+                        acodec: "none".to_string(),
+                        filesize: None,
+                        note: Some(format!("TikTok Carousel Slide {}", idx + 1)),
+                        direct_url: Some(u),
+                        asset_type: "image".to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(ref t) = thumb {
+        if seen.insert(t.clone()) {
+            images_list.push(FormatInfo {
+                format_id: "tiktok_cover".to_string(),
+                ext: "jpg".to_string(),
+                resolution: "Video Poster Cover".to_string(),
+                fps: None,
+                vcodec: "none".to_string(),
+                acodec: "none".to_string(),
+                filesize: None,
+                note: Some("TikTok Cover Thumbnail".to_string()),
+                direct_url: Some(t.clone()),
+                asset_type: "image".to_string(),
+            });
+        }
+    }
+
+    if formats_list.is_empty() && images_list.is_empty() {
+        return Err("No TikTok media found".to_string());
+    }
+
+    Ok(MediaInfo {
+        title: title.clone(),
+        description: Some(title),
+        thumbnail: thumb.or_else(|| images_list.first().and_then(|i| i.direct_url.clone())),
+        duration: d.get("duration").and_then(|v| v.as_f64()),
+        uploader: Some(format!("TikTok • {}", uploader)),
+        site_name: Some("TikTok".to_string()),
+        formats: formats_list,
+        images: images_list,
+        security: security_report.clone(),
+    })
+}
+
 async fn fetch_instagram_info(
     url: &str,
     security_report: &SecurityReport,
 ) -> Result<MediaInfo, String> {
-    let clean_url = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    // Follow /share/ or instagr.am redirects first
+    let mut effective_url = url.to_string();
+    if url.contains("instagr.am") || url.contains("/share/") {
+        if let Ok(c) = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36")
+            .timeout(std::time::Duration::from_secs(6))
+            .build()
+        {
+            if let Ok(r) = c.get(url).send().await {
+                let final_u = r.url().to_string();
+                if final_u.contains("instagram.com") {
+                    effective_url = final_u;
+                }
+            }
+        }
+    }
 
-    let post_re = Regex::new(r"(?i)instagram\.com/(?:p|reel|tv)/([^/?#&]+)").unwrap();
+    let clean_url = effective_url.split('?').next().unwrap_or(&effective_url).trim_end_matches('/');
+
+    let post_re = Regex::new(r"(?i)instagram\.com/(?:[^/]+/)?(?:p|reel|reels|tv)/([^/?#&]+)").unwrap();
     let profile_re = Regex::new(r"(?i)instagram\.com/([^/?#&]+)").unwrap();
 
     let post_id = post_re
         .captures(clean_url)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().to_string());
+
+    // 1. Primary zero-auth GraphQL extractor (extracts Reels MP4, Posts, and ALL Carousel slides!)
+    if let Some(ref pid) = post_id {
+        let canonical = format!("https://www.instagram.com/reel/{}", pid);
+        if let Ok(gql_info) = fetch_instagram_graphql(pid, &canonical, security_report).await {
+            return Ok(gql_info);
+        }
+    }
+
     let username = if post_id.is_none() {
         profile_re
             .captures(clean_url)
@@ -589,14 +1173,24 @@ async fn fetch_instagram_info(
 
                     for caps in cdn_re.captures_iter(&html) {
                         if let Some(m) = caps.get(0) {
-                            let note = format!("Instagram Media Asset {}", images_list.len() + 1);
-                            add_instagram_image(
-                                m.as_str(),
-                                &note,
-                                &mut images_list,
-                                &mut seen_urls,
-                                &mut seen_filenames,
-                            );
+                            let raw_cdn = m.as_str();
+                            if raw_cdn.contains(".mp4") {
+                                add_instagram_video(
+                                    raw_cdn,
+                                    "Instagram Video Stream",
+                                    &mut formats_list,
+                                    &mut seen_urls,
+                                );
+                            } else if !raw_cdn.contains("s150x150") {
+                                let note = format!("Instagram Media Asset {}", images_list.len() + 1);
+                                add_instagram_image(
+                                    raw_cdn,
+                                    &note,
+                                    &mut images_list,
+                                    &mut seen_urls,
+                                    &mut seen_filenames,
+                                );
+                            }
                         }
                     }
                 }
@@ -812,11 +1406,25 @@ async fn fetch_yt_dlp_info(
     security_report: &SecurityReport,
     browser_cookie: Option<&str>,
 ) -> Result<MediaInfo, String> {
+    let allow_carousel = url.contains("instagram.com")
+        || url.contains("instagr.am")
+        || url.contains("tiktok.com")
+        || url.contains("twitter.com")
+        || url.contains("x.com")
+        || url.contains("reddit.com")
+        || url.contains("pinterest.com");
+
     let mut args = vec![
         "--dump-single-json".to_string(),
         "--no-warnings".to_string(),
-        "--no-playlist".to_string(),
     ];
+
+    if allow_carousel {
+        args.push("--playlist-end".to_string());
+        args.push("20".to_string());
+    } else {
+        args.push("--no-playlist".to_string());
+    }
 
     if let Some(cookie) = browser_cookie {
         if !cookie.trim().is_empty() {
@@ -852,96 +1460,158 @@ async fn fetch_yt_dlp_info(
     let parsed: serde_json::Value =
         serde_json::from_str(first_line).map_err(|e| format!("Failed to parse JSON: {}", e))?;
 
+    let entries: Vec<&serde_json::Value> = parsed
+        .get("entries")
+        .and_then(|e| e.as_array())
+        .filter(|arr| !arr.is_empty())
+        .map(|arr| arr.iter().collect())
+        .unwrap_or_else(|| vec![&parsed]);
+    let is_multi_entry = entries.len() > 1;
+
     let mut formats_list = Vec::new();
-    if let Some(formats) = parsed.get("formats").and_then(|f| f.as_array()) {
-        for fmt in formats {
-            let format_id = fmt
-                .get("format_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let ext = fmt
-                .get("ext")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let protocol = fmt
-                .get("protocol")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let resolution = fmt
-                .get("resolution")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let vcodec = fmt
-                .get("vcodec")
-                .and_then(|v| v.as_str())
-                .unwrap_or("none")
-                .to_string();
-            let acodec = fmt
-                .get("acodec")
-                .and_then(|v| v.as_str())
-                .unwrap_or("none")
-                .to_string();
-            let filesize = fmt.get("filesize").and_then(|v| v.as_u64());
-            let fps = fmt.get("fps").and_then(|v| v.as_f64());
-            let note = fmt
-                .get("format_note")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+    let mut images_list = Vec::new();
+    let mut seen_thumbs = std::collections::HashSet::new();
 
-            // Skip storyboards, mhtml manifests and formats carrying no media.
-            if format_id.is_empty()
-                || ext == "mhtml"
-                || protocol == "mhtml"
-                || (vcodec == "none" && acodec == "none")
-            {
-                continue;
+    for (entry_idx, entry) in entries.iter().enumerate() {
+        let slide_prefix = if is_multi_entry {
+            format!("Slide {} • ", entry_idx + 1)
+        } else {
+            String::new()
+        };
+        let mut entry_formats: Vec<(u8, u64, FormatInfo)> = Vec::new();
+
+        if let Some(formats) = entry.get("formats").and_then(|f| f.as_array()) {
+            for fmt in formats {
+                let format_id = fmt
+                    .get("format_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let ext = fmt
+                    .get("ext")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let protocol = fmt
+                    .get("protocol")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let height = fmt.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                let resolution = fmt
+                    .get("resolution")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let vcodec = fmt
+                    .get("vcodec")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("none")
+                    .to_string();
+                let acodec = fmt
+                    .get("acodec")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("none")
+                    .to_string();
+                let filesize = fmt.get("filesize").and_then(|v| v.as_u64());
+                let fps = fmt.get("fps").and_then(|v| v.as_f64());
+                let raw_note = fmt
+                    .get("format_note")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+
+                if format_id.is_empty()
+                    || ext == "mhtml"
+                    || protocol == "mhtml"
+                    || raw_note == "storyboard"
+                    || (vcodec == "none" && acodec == "none")
+                {
+                    continue;
+                }
+
+                let has_video = vcodec != "none";
+                let has_audio = acodec != "none";
+                let rank: u8 = if has_video && has_audio {
+                    3
+                } else if has_video {
+                    2
+                } else {
+                    1
+                };
+                let asset_type = if has_video {
+                    "video".to_string()
+                } else {
+                    "audio".to_string()
+                };
+                let note = if has_video && has_audio {
+                    format!("{}{} • Video + Audio", slide_prefix, if raw_note.is_empty() { &resolution } else { raw_note })
+                } else if has_video {
+                    format!("{}{} • Video (Auto-Merges Audio)", slide_prefix, if raw_note.is_empty() { &resolution } else { raw_note })
+                } else {
+                    format!("{}{}", slide_prefix, if raw_note.is_empty() { "Audio Only Track" } else { raw_note })
+                };
+
+                entry_formats.push((
+                    rank,
+                    height,
+                    FormatInfo {
+                        format_id,
+                        ext,
+                        resolution: format!("{}{}", slide_prefix, resolution),
+                        fps,
+                        vcodec,
+                        acodec,
+                        filesize,
+                        note: Some(note),
+                        direct_url: if is_multi_entry {
+                            fmt.get("url").and_then(|u| u.as_str()).map(|s| s.to_string())
+                        } else {
+                            None
+                        },
+                        asset_type,
+                    },
+                ));
             }
+        }
 
-            let asset_type = if vcodec != "none" {
-                "video".to_string()
-            } else {
-                "audio".to_string()
-            };
+        // Prioritize combined video+audio, then highest resolution video, then audio
+        entry_formats.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let take_limit = if is_multi_entry { 3 } else { entry_formats.len() };
+        for (_, _, f) in entry_formats.into_iter().take(take_limit) {
+            formats_list.push(f);
+        }
 
-            formats_list.push(FormatInfo {
-                format_id,
-                ext,
-                resolution,
-                fps,
-                vcodec,
-                acodec,
-                filesize,
-                note,
-                direct_url: None,
-                asset_type,
-            });
+        if let Some(thumb) = entry.get("thumbnail").and_then(|v| v.as_str()) {
+            if seen_thumbs.insert(thumb.to_string()) {
+                images_list.push(FormatInfo {
+                    format_id: format!("thumb_cover_{}", images_list.len() + 1),
+                    ext: "jpg".to_string(),
+                    resolution: if is_multi_entry {
+                        format!("Slide {} Cover", entry_idx + 1)
+                    } else {
+                        "Cover Art / Poster".to_string()
+                    },
+                    fps: None,
+                    vcodec: "none".to_string(),
+                    acodec: "none".to_string(),
+                    filesize: None,
+                    note: Some(if is_multi_entry {
+                        format!("Slide {} Thumbnail", entry_idx + 1)
+                    } else {
+                        "Main Thumbnail".to_string()
+                    }),
+                    direct_url: Some(thumb.to_string()),
+                    asset_type: "image".to_string(),
+                });
+            }
         }
     }
 
     let thumbnail = parsed
         .get("thumbnail")
         .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let mut images_list = Vec::new();
-    if let Some(ref thumb) = thumbnail {
-        images_list.push(FormatInfo {
-            format_id: "thumb_cover".to_string(),
-            ext: "jpg".to_string(),
-            resolution: "Cover Art / Poster".to_string(),
-            fps: None,
-            vcodec: "none".to_string(),
-            acodec: "none".to_string(),
-            filesize: None,
-            note: Some("Main Thumbnail".to_string()),
-            direct_url: Some(thumb.clone()),
-            asset_type: "image".to_string(),
-        });
-    }
+        .map(|s| s.to_string())
+        .or_else(|| images_list.first().and_then(|i| i.direct_url.clone()));
 
     Ok(MediaInfo {
         title: parsed
@@ -1725,12 +2395,32 @@ async fn download_direct_file(d_url: &str, download_dir: &str) -> Result<String,
         req = req
             .header(reqwest::header::REFERER, "https://x.com/")
             .header(reqwest::header::ORIGIN, "https://x.com");
+    } else if actual_url.contains("pinimg.com") || actual_url.contains("pinterest.com") {
+        req = req
+            .header(reqwest::header::REFERER, "https://www.pinterest.com/")
+            .header(reqwest::header::ORIGIN, "https://www.pinterest.com");
+    } else if let Ok(parsed) = url::Url::parse(&actual_url) {
+        let origin = parsed.origin().ascii_serialization();
+        if origin.starts_with("http") {
+            req = req
+                .header(reqwest::header::REFERER, format!("{}/", origin))
+                .header(reqwest::header::ORIGIN, origin);
+        }
     }
 
-    let resp = req
+    let mut resp = req
         .send()
         .await
         .map_err(|e| format!("Failed to fetch file: {}", e))?;
+
+    if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+        // Retry without Referer/Origin for signed CDNs that reject custom origins
+        if let Ok(retry_resp) = client.get(&actual_url).send().await {
+            if retry_resp.status().is_success() {
+                resp = retry_resp;
+            }
+        }
+    }
 
     if !resp.status().is_success() {
         return Err(format!("HTTP request failed with status: {}", resp.status()));
@@ -1791,7 +2481,14 @@ async fn download_direct_file(d_url: &str, download_dir: &str) -> Result<String,
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
-        format!("screenshot_{}{}", ts, ext_from_mime)
+        let prefix = if ext_from_mime == ".mp4" || ext_from_mime == ".webm" {
+            "video"
+        } else if ext_from_mime == ".mp3" || ext_from_mime == ".m4a" {
+            "audio"
+        } else {
+            "media"
+        };
+        format!("{}_{}{}", prefix, ts, ext_from_mime)
     } else {
         raw_filename.to_string()
     };
@@ -1859,7 +2556,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_instagram_resolver() {
+    async fn test_instagram_carousel_and_reel() {
         let report = SecurityReport {
             is_safe: true,
             risk_level: "safe".to_string(),
@@ -1869,9 +2566,16 @@ mod tests {
             warnings: vec![],
             file_extension: None,
         };
-        let res = fetch_instagram_info("https://www.instagram.com/p/DPDnqMwDHV5/?img_index=1", &report).await;
-        println!("RESULT: {:?}", res);
-        assert!(res.is_ok());
+        let carousel = fetch_instagram_info("https://www.instagram.com/p/DPDnqMwDHV5/?img_index=1", &report)
+            .await
+            .expect("carousel should extract");
+        assert!(carousel.images.len() >= 6, "expected >= 6 carousel slides, got {}", carousel.images.len());
+
+        let reel = fetch_instagram_info("https://www.instagram.com/reel/DR6oQ_-DrJ2/?evlk=MWp2OTJ4ZzczbWlmYQ==", &report)
+            .await
+            .expect("reel should extract");
+        let vid_count = reel.formats.iter().filter(|f| f.asset_type == "video").count();
+        assert!(vid_count >= 1, "expected >= 1 video format for reel, got 0");
     }
 }
 

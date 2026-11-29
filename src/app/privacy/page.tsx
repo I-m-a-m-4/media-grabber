@@ -1,7 +1,14 @@
-"use client";
-
+import type { Metadata } from "next";
 import Link from "next/link";
-import { useState, useEffect } from "react";
+
+export const metadata: Metadata = {
+  title: "Privacy Policy",
+  description:
+    "Privacy Policy for Media Grabber - HD Video, Audio & Asset Downloader by Bimex.",
+  alternates: {
+    canonical: "https://usemediagrabber.vercel.app/privacy",
+  },
+};
 
 const ArrowLeftIcon = () => (
   <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -17,18 +24,8 @@ const ShieldIcon = () => (
 );
 
 export default function PrivacyPage() {
-  const [theme, setTheme] = useState<"dark" | "light">("dark");
-
-  useEffect(() => {
-    const savedTheme = localStorage.getItem("mediaGrabberTheme") as "dark" | "light" | null;
-    if (savedTheme) {
-      setTheme(savedTheme);
-      document.documentElement.setAttribute("data-theme", savedTheme);
-    }
-  }, []);
-
   return (
-    <div className="app-layout" data-theme={theme}>
+    <div className="app-layout" data-theme="dark">
       <main className="main-content fade-in">
         <header className="page-header card">
           <Link href="/" className="secondary-btn back-btn">
@@ -40,7 +37,9 @@ export default function PrivacyPage() {
             </div>
             <div>
               <h1 className="legal-title">Privacy Policy</h1>
-              <p className="legal-subtitle">Effective Date: September 2026</p>
+              <p className="legal-subtitle">
+                Media Grabber - HD Video, Audio &amp; Asset Downloader (Bimex) • Updated November 2026
+              </p>
             </div>
           </div>
         </header>
@@ -49,46 +48,69 @@ export default function PrivacyPage() {
           <section className="legal-section">
             <h2>1. Privacy-First Commitment</h2>
             <p>
-              Universal Media Grabber is engineered with a strict <strong>Privacy-First</strong> philosophy. 
-              We do not track your browsing activity, collect telemetry data, record downloaded URLs, or store personal information on remote servers.
+              Media Grabber - HD Video, Audio &amp; Asset Downloader (published by <strong>Bimex</strong>) is built with a{" "}
+              <strong>Privacy-First</strong> design. We do not require account registration, do not sell user data, and do not
+              collect sensitive personal information such as your name, address, or contacts unless you voluntarily provide an
+              email address during an optional support contribution.
             </p>
           </section>
 
           <section className="legal-section">
-            <h2>2. Local Machine Execution</h2>
+            <h2>2. Local Execution &amp; Media Processing</h2>
             <p>
-              All URL parsing, link vetting, sidecar executions, and media asset processing occur directly 
-              on your local machine. Downloads are saved straight into your designated local Downloads folder.
+              In the Windows Desktop application, URL inspection, media extraction, and downloads run directly on your device
+              and are saved straight into your local Downloads folder. In the web application at{" "}
+              <a href="https://usemediagrabber.vercel.app/">https://usemediagrabber.vercel.app/</a>, submitted URLs are processed
+              transiently in memory only to resolve downloadable media links and are not stored as personal user profiles.
             </p>
           </section>
 
           <section className="legal-section">
-            <h2>3. Third-Party Platform Interaction</h2>
+            <h2>3. Anonymous Usage Diagnostics</h2>
             <p>
-              When you fetch content from third-party services (such as YouTube, Instagram, TikTok, Apple App Store, 
-              or Google Play), your device communicates directly with those platforms. Universal Media Grabber does not route your media traffic through intermediate proxy servers.
+              To maintain service reliability and measure aggregate app performance, the application may record anonymous,
+              non-personally-identifiable session identifiers and aggregate download counts (such as asset type and platform
+              category) via Google Firebase. No browsing history, passwords, or private files are collected.
             </p>
           </section>
 
           <section className="legal-section">
-            <h2>4. Browser Authentication & Cookies</h2>
+            <h2>4. Optional Browser Cookies</h2>
             <p>
-              If you choose to enable the <em>Browser Cookies</em> option to bypass rate limits or access restricted content, 
-              those session cookies are read locally from your browser profile on your device. They are never uploaded, shared, or transmitted anywhere else.
+              If you optionally choose to enable the <em>Browser Cookies</em> setting in the desktop app to access content
+              permitted by your own logged-in browser session, those cookies are read strictly locally on your machine by the
+              bundled media tool and are never uploaded to Bimex servers or shared with third parties.
             </p>
           </section>
 
           <section className="legal-section">
-            <h2>5. Local Storage & Data Retention</h2>
+            <h2>5. Optional Support Contributions</h2>
             <p>
-              Your download history and preference settings (such as light/dark mode) are stored locally in your web browser 
-              or desktop runtime via <code>localStorage</code>. You can clear your history anytime using the in-app "Clear All" history button.
+              Voluntary support payments are processed securely by our third-party payment processor (Flutterwave). Media Grabber
+              never accesses or stores your credit card or banking credentials.
+            </p>
+          </section>
+
+          <section className="legal-section">
+            <h2>6. Local Storage &amp; User Control</h2>
+            <p>
+              Your recent download history and display preferences (such as dark/light theme) are stored locally via{" "}
+              <code>localStorage</code> on your device. You can erase your local history at any time using the in-app
+              &ldquo;Clear All&rdquo; button or by uninstalling the application.
+            </p>
+          </section>
+
+          <section className="legal-section">
+            <h2>7. Contact Information</h2>
+            <p>
+              If you have any questions or privacy requests regarding Media Grabber, please contact the publisher (Bimex) at{" "}
+              <a href="mailto:belloimam431@gmail.com">belloimam431@gmail.com</a>.
             </p>
           </section>
 
           <footer className="legal-footer">
             <p>
-              Built with ❤️ by{" "}
+              Published by{" "}
               <a
                 href="https://bimex-group.vercel.app/"
                 target="_blank"
@@ -100,7 +122,6 @@ export default function PrivacyPage() {
               • © 2026 Universal Media Grabber
             </p>
           </footer>
-
         </article>
       </main>
     </div>
