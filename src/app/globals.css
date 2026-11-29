@@ -2579,3 +2579,153 @@ input:disabled + .slider {
   background: linear-gradient(145deg, rgba(35, 30, 25, 0.85) 0%, rgba(18, 16, 14, 0.95) 100%);
 }
 
+/* ========================================================
+   TrustMRR-style Sponsor / App Promo Side Rails
+   ======================================================== */
+.sponsor-rail {
+  position: fixed;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 215px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  z-index: 30;
+  max-height: calc(100vh - 2rem);
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding: 0.25rem;
+}
+
+.sponsor-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.sponsor-rail-left {
+  left: 1.25rem;
+}
+
+.sponsor-rail-right {
+  right: 1.25rem;
+}
+
+.sponsor-rail-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 1.05rem 0.95rem;
+  border-radius: 14px;
+  text-decoration: none;
+  color: var(--text-main);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+}
+
+.sponsor-rail-card:hover {
+  transform: translateY(-2px);
+}
+
+.sponsor-rail-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 0.55rem;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.sponsor-rail-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.sponsor-rail-name {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 0.25rem;
+  line-height: 1.25;
+}
+
+.sponsor-rail-tagline {
+  font-size: 0.73rem;
+  line-height: 1.38;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.sponsor-rail-advertise {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.2rem;
+  padding: 1rem 0.85rem;
+  border-radius: 14px;
+  border: 1px dashed var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+  text-decoration: none;
+  color: var(--text-muted);
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.sponsor-rail-advertise:hover {
+  border-color: rgba(255, 102, 0, 0.5);
+  background: rgba(255, 102, 0, 0.06);
+  color: var(--text-main);
+}
+
+.sponsor-rail-adv-title {
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.sponsor-rail-adv-sub {
+  font-size: 0.7rem;
+  opacity: 0.75;
+}
+
+.sponsor-mobile-strip {
+  display: none;
+  width: 100%;
+  max-width: 820px;
+  margin: 1.5rem auto 0.5rem;
+  padding: 0 1rem;
+}
+
+.sponsor-mobile-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  text-align: center;
+  margin-bottom: 0.65rem;
+}
+
+.sponsor-mobile-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 0.75rem;
+}
+
+@media (max-width: 1340px) {
+  .sponsor-rail {
+    display: none;
+  }
+  .sponsor-mobile-strip {
+    display: block;
+  }
+}
+
+

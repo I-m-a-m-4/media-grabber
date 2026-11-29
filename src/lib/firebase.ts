@@ -57,6 +57,12 @@ export interface UserProfile {
   lastActiveMs?: number;
   platform?: string;
   userAgent?: string;
+  os?: string;
+  timezone?: string;
+  locale?: string;
+  country?: string;
+  countryCode?: string;
+  referrer?: string;
   visitCount?: number;
   activeDates?: string[];
   totalDownloads?: number;
@@ -124,8 +130,166 @@ export async function initAnonymousUser(): Promise<User | null> {
   }
 }
 
+const TIMEZONE_COUNTRY_MAP: Record<string, { name: string; code: string }> = {
+  "Africa/Lagos": { name: "Nigeria", code: "NG" },
+  "Africa/Accra": { name: "Ghana", code: "GH" },
+  "Africa/Nairobi": { name: "Kenya", code: "KE" },
+  "Africa/Johannesburg": { name: "South Africa", code: "ZA" },
+  "Africa/Cairo": { name: "Egypt", code: "EG" },
+  "Africa/Casablanca": { name: "Morocco", code: "MA" },
+  "Africa/Algiers": { name: "Algeria", code: "DZ" },
+  "Africa/Tunis": { name: "Tunisia", code: "TN" },
+  "Africa/Addis_Ababa": { name: "Ethiopia", code: "ET" },
+  "Africa/Kampala": { name: "Uganda", code: "UG" },
+  "Africa/Dar_es_Salaam": { name: "Tanzania", code: "TZ" },
+  "America/New_York": { name: "United States", code: "US" },
+  "America/Chicago": { name: "United States", code: "US" },
+  "America/Denver": { name: "United States", code: "US" },
+  "America/Los_Angeles": { name: "United States", code: "US" },
+  "America/Phoenix": { name: "United States", code: "US" },
+  "America/Anchorage": { name: "United States", code: "US" },
+  "Pacific/Honolulu": { name: "United States", code: "US" },
+  "America/Detroit": { name: "United States", code: "US" },
+  "America/Indiana/Indianapolis": { name: "United States", code: "US" },
+  "America/Toronto": { name: "Canada", code: "CA" },
+  "America/Vancouver": { name: "Canada", code: "CA" },
+  "America/Edmonton": { name: "Canada", code: "CA" },
+  "America/Winnipeg": { name: "Canada", code: "CA" },
+  "America/Halifax": { name: "Canada", code: "CA" },
+  "America/Mexico_City": { name: "Mexico", code: "MX" },
+  "America/Sao_Paulo": { name: "Brazil", code: "BR" },
+  "America/Fortaleza": { name: "Brazil", code: "BR" },
+  "America/Argentina/Buenos_Aires": { name: "Argentina", code: "AR" },
+  "America/Buenos_Aires": { name: "Argentina", code: "AR" },
+  "America/Bogota": { name: "Colombia", code: "CO" },
+  "America/Lima": { name: "Peru", code: "PE" },
+  "America/Santiago": { name: "Chile", code: "CL" },
+  "Europe/London": { name: "United Kingdom", code: "GB" },
+  "Europe/Dublin": { name: "Ireland", code: "IE" },
+  "Europe/Paris": { name: "France", code: "FR" },
+  "Europe/Berlin": { name: "Germany", code: "DE" },
+  "Europe/Madrid": { name: "Spain", code: "ES" },
+  "Europe/Rome": { name: "Italy", code: "IT" },
+  "Europe/Amsterdam": { name: "Netherlands", code: "NL" },
+  "Europe/Brussels": { name: "Belgium", code: "BE" },
+  "Europe/Zurich": { name: "Switzerland", code: "CH" },
+  "Europe/Vienna": { name: "Austria", code: "AT" },
+  "Europe/Stockholm": { name: "Sweden", code: "SE" },
+  "Europe/Oslo": { name: "Norway", code: "NO" },
+  "Europe/Copenhagen": { name: "Denmark", code: "DK" },
+  "Europe/Helsinki": { name: "Finland", code: "FI" },
+  "Europe/Warsaw": { name: "Poland", code: "PL" },
+  "Europe/Prague": { name: "Czechia", code: "CZ" },
+  "Europe/Lisbon": { name: "Portugal", code: "PT" },
+  "Europe/Athens": { name: "Greece", code: "GR" },
+  "Europe/Bucharest": { name: "Romania", code: "RO" },
+  "Europe/Budapest": { name: "Hungary", code: "HU" },
+  "Europe/Kyiv": { name: "Ukraine", code: "UA" },
+  "Europe/Kiev": { name: "Ukraine", code: "UA" },
+  "Europe/Moscow": { name: "Russia", code: "RU" },
+  "Europe/Istanbul": { name: "Turkey", code: "TR" },
+  "Asia/Istanbul": { name: "Turkey", code: "TR" },
+  "Asia/Dubai": { name: "United Arab Emirates", code: "AE" },
+  "Asia/Riyadh": { name: "Saudi Arabia", code: "SA" },
+  "Asia/Qatar": { name: "Qatar", code: "QA" },
+  "Asia/Kuwait": { name: "Kuwait", code: "KW" },
+  "Asia/Jerusalem": { name: "Israel", code: "IL" },
+  "Asia/Tehran": { name: "Iran", code: "IR" },
+  "Asia/Karachi": { name: "Pakistan", code: "PK" },
+  "Asia/Kolkata": { name: "India", code: "IN" },
+  "Asia/Calcutta": { name: "India", code: "IN" },
+  "Asia/Dhaka": { name: "Bangladesh", code: "BD" },
+  "Asia/Colombo": { name: "Sri Lanka", code: "LK" },
+  "Asia/Kathmandu": { name: "Nepal", code: "NP" },
+  "Asia/Bangkok": { name: "Thailand", code: "TH" },
+  "Asia/Ho_Chi_Minh": { name: "Vietnam", code: "VN" },
+  "Asia/Saigon": { name: "Vietnam", code: "VN" },
+  "Asia/Jakarta": { name: "Indonesia", code: "ID" },
+  "Asia/Makassar": { name: "Indonesia", code: "ID" },
+  "Asia/Kuala_Lumpur": { name: "Malaysia", code: "MY" },
+  "Asia/Singapore": { name: "Singapore", code: "SG" },
+  "Asia/Manila": { name: "Philippines", code: "PH" },
+  "Asia/Hong_Kong": { name: "Hong Kong", code: "HK" },
+  "Asia/Taipei": { name: "Taiwan", code: "TW" },
+  "Asia/Shanghai": { name: "China", code: "CN" },
+  "Asia/Seoul": { name: "South Korea", code: "KR" },
+  "Asia/Tokyo": { name: "Japan", code: "JP" },
+  "Australia/Sydney": { name: "Australia", code: "AU" },
+  "Australia/Melbourne": { name: "Australia", code: "AU" },
+  "Australia/Brisbane": { name: "Australia", code: "AU" },
+  "Australia/Perth": { name: "Australia", code: "AU" },
+  "Pacific/Auckland": { name: "New Zealand", code: "NZ" },
+};
+
+const REGION_DISPLAY_NAMES =
+  typeof Intl !== "undefined" && (Intl as any).DisplayNames
+    ? new (Intl as any).DisplayNames(["en"], { type: "region" })
+    : null;
+
+export function countryCodeToFlag(code?: string): string {
+  if (!code || code.length !== 2) return "🌍";
+  const upper = code.toUpperCase();
+  return String.fromCodePoint(
+    127397 + upper.charCodeAt(0),
+    127397 + upper.charCodeAt(1)
+  );
+}
+
+export function parseOsFromUA(ua?: string): string {
+  if (!ua) return "Unknown";
+  const lower = ua.toLowerCase();
+  if (lower.includes("android")) return "Android";
+  if (lower.includes("iphone") || lower.includes("ipad") || lower.includes("ipod")) return "iOS";
+  if (lower.includes("windows")) return "Windows";
+  if (lower.includes("mac os") || lower.includes("macintosh")) return "macOS";
+  if (lower.includes("linux") || lower.includes("x11")) return "Linux";
+  return "Other";
+}
+
+function resolveClientGeo(): {
+  timezone: string;
+  locale: string;
+  country: string;
+  countryCode: string;
+} {
+  let timezone = "";
+  let locale = "";
+  try {
+    timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+  } catch {}
+  try {
+    locale = typeof navigator !== "undefined" ? navigator.language || "" : "";
+  } catch {}
+
+  if (timezone && TIMEZONE_COUNTRY_MAP[timezone]) {
+    const match = TIMEZONE_COUNTRY_MAP[timezone];
+    return { timezone, locale, country: match.name, countryCode: match.code };
+  }
+
+  // Fallback to region subtag in locale (e.g., en-NG, pt-BR, tr-TR)
+  const regionMatch = locale.match(/[-_]([A-Za-z]{2})$/);
+  if (regionMatch?.[1]) {
+    const code = regionMatch[1].toUpperCase();
+    let name = code;
+    try {
+      if (REGION_DISPLAY_NAMES) {
+        name = REGION_DISPLAY_NAMES.of(code) || code;
+      }
+    } catch {}
+    return { timezone, locale, country: name, countryCode: code };
+  }
+
+  // Infer broad region from timezone prefix if unmapped
+  if (timezone.startsWith("America/")) return { timezone, locale, country: "Americas (Other)", countryCode: "" };
+  if (timezone.startsWith("Europe/")) return { timezone, locale, country: "Europe (Other)", countryCode: "" };
+  if (timezone.startsWith("Africa/")) return { timezone, locale, country: "Africa (Other)", countryCode: "" };
+  if (timezone.startsWith("Asia/")) return { timezone, locale, country: "Asia (Other)", countryCode: "" };
+
+  return { timezone, locale, country: "", countryCode: "" };
+}
+
 /**
- * Sync user profile to Firestore with visit counting & retention dates
+ * Sync user profile to Firestore with visit counting, geo/OS & retention dates
  */
 export async function syncUserProfile(user: User) {
   if (!db) return;
@@ -133,7 +297,19 @@ export async function syncUserProfile(user: User) {
     const userRef = doc(db, "users", user.uid);
     const platform = typeof window !== "undefined" && (window as any).__TAURI__ ? "Tauri Desktop" : "Web Browser";
     const userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "Unknown";
+    const os = parseOsFromUA(userAgent);
+    const geo = resolveClientGeo();
     const todayStr = new Date().toISOString().slice(0, 10);
+
+    let referrer = "";
+    try {
+      if (typeof document !== "undefined" && document.referrer) {
+        const refHost = new URL(document.referrer).hostname;
+        if (refHost && !refHost.includes("localhost") && !refHost.includes("usemediagrabber")) {
+          referrer = refHost;
+        }
+      }
+    } catch {}
 
     const hasSyncedSession = typeof sessionStorage !== "undefined" && sessionStorage.getItem("mg_session_synced");
 
@@ -147,6 +323,12 @@ export async function syncUserProfile(user: User) {
           lastSeenAt: serverTimestamp(),
           platform,
           userAgent,
+          os,
+          ...(geo.timezone ? { timezone: geo.timezone } : {}),
+          ...(geo.locale ? { locale: geo.locale } : {}),
+          ...(geo.country ? { country: geo.country } : {}),
+          ...(geo.countryCode ? { countryCode: geo.countryCode } : {}),
+          ...(referrer ? { referrer } : {}),
           visitCount: 1,
           activeDates: [todayStr],
           totalDownloads: 0,
@@ -163,6 +345,11 @@ export async function syncUserProfile(user: User) {
           lastSeenAt: serverTimestamp(),
           platform,
           userAgent,
+          os,
+          ...(geo.timezone ? { timezone: geo.timezone } : {}),
+          ...(geo.locale ? { locale: geo.locale } : {}),
+          ...(geo.country ? { country: geo.country } : {}),
+          ...(geo.countryCode ? { countryCode: geo.countryCode } : {}),
         };
         if (!hasSyncedSession) {
           updateData.visitCount = increment(1);
@@ -359,6 +546,48 @@ export interface HourlyTrafficItem {
   webCount: number;
 }
 
+export interface DailyGrowthItem {
+  date: string;
+  label: string;
+  newUsers: number;
+  totalUsers: number;
+  activeUsers: number;
+  exports: number;
+}
+
+export interface GrowthSummary {
+  newToday: number;
+  newYesterday: number;
+  newLast7d: number;
+  newPrev7d: number;
+  wowGrowthPct: number;
+  avgNewPerDay: number;
+  peakNewDay: { date: string; label: string; count: number };
+}
+
+export interface CountryStat {
+  country: string;
+  flag: string;
+  count: number;
+  pct: number;
+}
+
+export interface OsStat {
+  os: string;
+  count: number;
+  pct: number;
+}
+
+export interface DomainStat {
+  domain: string;
+  count: number;
+  pct: number;
+  videos: number;
+  images: number;
+  audio: number;
+  zips: number;
+}
+
 /**
  * Fetch comprehensive metrics for Admin Dashboard
  */
@@ -371,6 +600,20 @@ export async function fetchAdminMetrics() {
     active1h: 0,  // <= 1 hour
     active24h: 0, // <= 24 hours
     hourlyTraffic: [] as HourlyTrafficItem[],
+    dailyGrowth: [] as DailyGrowthItem[],
+    growthSummary: {
+      newToday: 0,
+      newYesterday: 0,
+      newLast7d: 0,
+      newPrev7d: 0,
+      wowGrowthPct: 0,
+      avgNewPerDay: 0,
+      peakNewDay: { date: "", label: "N/A", count: 0 },
+    } as GrowthSummary,
+    countries: [] as CountryStat[],
+    knownCountryUsers: 0,
+    osBreakdown: [] as OsStat[],
+    topDomains: [] as DomainStat[],
     dau: 0,
     wau: 0,
     mau: 0,
@@ -542,6 +785,148 @@ export async function fetchAdminMetrics() {
     const retentionRate = totalUsers > 0 ? (returningUsers / totalUsers) * 100 : 0;
     const avgVisitsPerUser = totalUsers > 0 ? (totalVisitsAccum / totalUsers) : 1;
 
+    // Helper to extract YYYY-MM-DD from Firestore Timestamp / Date / string
+    const toDateKey = (ts: any): string | null => {
+      try {
+        if (!ts) return null;
+        const d = ts.toDate ? ts.toDate() : ts.seconds ? new Date(ts.seconds * 1000) : new Date(ts);
+        if (Number.isNaN(d.getTime())) return null;
+        return d.toISOString().slice(0, 10);
+      } catch {
+        return null;
+      }
+    };
+
+    // Build 30-day daily growth series (newUsers, activeUsers, exports, cumulative totalUsers)
+    const DAYS_WINDOW = 30;
+    const dayMap = new Map<string, { newUsers: number; activeUsers: number; exports: number }>();
+    const dayKeys: string[] = [];
+    for (let i = DAYS_WINDOW - 1; i >= 0; i--) {
+      const d = new Date(nowMs - i * dayMs);
+      const key = d.toISOString().slice(0, 10);
+      dayKeys.push(key);
+      dayMap.set(key, { newUsers: 0, activeUsers: 0, exports: 0 });
+    }
+    const windowStartKey = dayKeys[0];
+    let usersBeforeWindow = 0;
+
+    // Country & OS tallies
+    const countryMap = new Map<string, { country: string; flag: string; count: number }>();
+    let knownCountryUsers = 0;
+    const osMap = new Map<string, number>();
+
+    users.forEach((u) => {
+      const firstKey = toDateKey(u.firstSeenAt);
+      if (firstKey) {
+        if (firstKey < windowStartKey) {
+          usersBeforeWindow++;
+        } else if (dayMap.has(firstKey)) {
+          dayMap.get(firstKey)!.newUsers++;
+        }
+      } else {
+        usersBeforeWindow++;
+      }
+
+      const activeSet = new Set<string>(Array.isArray(u.activeDates) ? u.activeDates : []);
+      const lastKey = toDateKey(u.lastActiveAt || u.lastSeenAt);
+      if (lastKey) activeSet.add(lastKey);
+      if (firstKey) activeSet.add(firstKey);
+      activeSet.forEach((dk) => {
+        if (dayMap.has(dk)) {
+          dayMap.get(dk)!.activeUsers++;
+        }
+      });
+
+      // Country / Region
+      let cName = u.country || "";
+      let cCode = u.countryCode || "";
+      if (!cName && u.timezone && TIMEZONE_COUNTRY_MAP[u.timezone]) {
+        cName = TIMEZONE_COUNTRY_MAP[u.timezone].name;
+        cCode = TIMEZONE_COUNTRY_MAP[u.timezone].code;
+      }
+      if (cName) {
+        knownCountryUsers++;
+        const flag = countryCodeToFlag(cCode);
+        const existing = countryMap.get(cName);
+        if (existing) existing.count++;
+        else countryMap.set(cName, { country: cName, flag, count: 1 });
+      }
+
+      // OS
+      const osName = u.os || parseOsFromUA(u.userAgent);
+      osMap.set(osName, (osMap.get(osName) || 0) + 1);
+    });
+
+    // Top domains & daily export counts from recentDownloads
+    const domainMap = new Map<string, { domain: string; count: number; videos: number; images: number; audio: number; zips: number }>();
+    recentDownloads.forEach((d) => {
+      const dlKey = toDateKey(d.createdAt);
+      if (dlKey && dayMap.has(dlKey)) {
+        dayMap.get(dlKey)!.exports++;
+      }
+      const rawDom = (d.domain || "web").toLowerCase().replace(/^www\./, "").trim() || "web";
+      const entry = domainMap.get(rawDom) || { domain: rawDom, count: 0, videos: 0, images: 0, audio: 0, zips: 0 };
+      entry.count++;
+      if (d.assetType === "video") entry.videos++;
+      else if (d.assetType === "image") entry.images++;
+      else if (d.assetType === "audio") entry.audio++;
+      else if (d.assetType === "zip") entry.zips++;
+      domainMap.set(rawDom, entry);
+    });
+
+    let runningTotal = usersBeforeWindow;
+    const dailyGrowth: DailyGrowthItem[] = dayKeys.map((key) => {
+      const bucket = dayMap.get(key)!;
+      runningTotal += bucket.newUsers;
+      const [, mm, dd] = key.split("-");
+      const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const label = `${monthNames[Math.max(0, Number(mm) - 1)]} ${Number(dd)}`;
+      return {
+        date: key,
+        label,
+        newUsers: bucket.newUsers,
+        totalUsers: runningTotal,
+        activeUsers: bucket.activeUsers,
+        exports: bucket.exports,
+      };
+    });
+
+    const newToday = dailyGrowth[dailyGrowth.length - 1]?.newUsers || 0;
+    const newYesterday = dailyGrowth[dailyGrowth.length - 2]?.newUsers || 0;
+    const newLast7d = dailyGrowth.slice(-7).reduce((s, d) => s + d.newUsers, 0);
+    const newPrev7d = dailyGrowth.slice(-14, -7).reduce((s, d) => s + d.newUsers, 0);
+    const wowGrowthPct =
+      newPrev7d > 0 ? ((newLast7d - newPrev7d) / newPrev7d) * 100 : newLast7d > 0 ? 100 : 0;
+    const avgNewPerDay = newLast7d / 7;
+    const peakDayItem = dailyGrowth.reduce(
+      (best, cur) => (cur.newUsers > best.newUsers ? cur : best),
+      dailyGrowth[0] || { date: "", label: "N/A", newUsers: 0 }
+    );
+
+    const countries: CountryStat[] = Array.from(countryMap.values())
+      .sort((a, b) => b.count - a.count)
+      .map((c) => ({
+        ...c,
+        pct: knownCountryUsers > 0 ? Math.round((c.count / knownCountryUsers) * 1000) / 10 : 0,
+      }));
+
+    const osBreakdown: OsStat[] = Array.from(osMap.entries())
+      .map(([os, count]) => ({
+        os,
+        count,
+        pct: totalUsers > 0 ? Math.round((count / totalUsers) * 1000) / 10 : 0,
+      }))
+      .sort((a, b) => b.count - a.count);
+
+    const totalRecentDl = recentDownloads.length;
+    const topDomains: DomainStat[] = Array.from(domainMap.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12)
+      .map((d) => ({
+        ...d,
+        pct: totalRecentDl > 0 ? Math.round((d.count / totalRecentDl) * 1000) / 10 : 0,
+      }));
+
     return {
       totalUsers,
       activeNow: Math.max(activeNow, 0),
@@ -550,6 +935,24 @@ export async function fetchAdminMetrics() {
       active1h: Math.max(active1h, 0),
       active24h: Math.max(active24h, 0),
       hourlyTraffic,
+      dailyGrowth,
+      growthSummary: {
+        newToday,
+        newYesterday,
+        newLast7d,
+        newPrev7d,
+        wowGrowthPct,
+        avgNewPerDay,
+        peakNewDay: {
+          date: peakDayItem.date,
+          label: peakDayItem.label,
+          count: peakDayItem.newUsers,
+        },
+      },
+      countries,
+      knownCountryUsers,
+      osBreakdown,
+      topDomains,
       dau: Math.max(dau, totalUsers > 0 ? 1 : 0),
       wau: Math.max(wau, totalUsers > 0 ? 1 : 0),
       mau: Math.max(mau, totalUsers > 0 ? 1 : 0),
@@ -593,4 +996,300 @@ export async function signInWithGoogle(): Promise<User | null> {
     throw error;
   }
 }
+
+// ============================================================================
+// SPONSOR ADS & PROMO RAILS (TrustMRR-style Left/Right Side Cards + Analytics)
+// Stored under `analytics/*` so it works immediately with existing Firestore rules
+// and requires only 1 Firestore read per page load.
+// ============================================================================
+
+export interface SponsorAd {
+  id: string;
+  name: string;
+  tagline: string;
+  url: string;
+  logoUrl?: string;
+  emoji?: string;
+  accentColor: string;
+  side: "left" | "right";
+  order: number;
+  active: boolean;
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
+export interface SponsorAdStats {
+  impressions: number;
+  clicks: number;
+  hoverCount: number;
+  totalHoverMs: number;
+  totalViewMs: number;
+  lastClickedAtMs?: number;
+}
+
+export interface AdClickEvent {
+  id: string;
+  adId: string;
+  adName: string;
+  side: "left" | "right";
+  platform: string;
+  hoverMs: number;
+  viewMs: number;
+  country?: string;
+  ts: number;
+}
+
+export interface SponsorAdWithStats extends SponsorAd {
+  stats: SponsorAdStats;
+}
+
+const EMPTY_AD_STATS: SponsorAdStats = {
+  impressions: 0,
+  clicks: 0,
+  hoverCount: 0,
+  totalHoverMs: 0,
+  totalViewMs: 0,
+};
+
+/**
+ * Fetch active sponsor ads for the homepage (single lightweight Firestore read).
+ */
+export async function fetchActiveSponsorAds(): Promise<SponsorAd[]> {
+  if (!db) return [];
+  try {
+    const snap = await getDoc(doc(db, "analytics", "sponsor_ads"));
+    if (!snap.exists()) return [];
+    const rawAds = snap.data()?.ads;
+    if (!Array.isArray(rawAds)) return [];
+    return (rawAds as SponsorAd[])
+      .filter((a) => a && a.active && a.name && a.url)
+      .sort((a, b) => (a.order || 0) - (b.order || 0));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Fetch all sponsor ads + per-ad analytics + recent click events for Admin Dashboard.
+ */
+export async function fetchAdminSponsorAds(): Promise<{
+  ads: SponsorAdWithStats[];
+  recentClicks: AdClickEvent[];
+  totalSpots: number;
+}> {
+  if (!db) return { ads: [], recentClicks: [], totalSpots: 10 };
+  try {
+    const [adsSnap, statsSnap, clicksSnap] = await Promise.all([
+      getDoc(doc(db, "analytics", "sponsor_ads")).catch(() => null),
+      getDoc(doc(db, "analytics", "sponsor_ad_stats")).catch(() => null),
+      getDoc(doc(db, "analytics", "sponsor_ad_clicks")).catch(() => null),
+    ]);
+
+    const rawAds: SponsorAd[] = Array.isArray(adsSnap?.data()?.ads) ? adsSnap!.data()!.ads : [];
+    const totalSpots = Number(adsSnap?.data()?.totalSpots) || 10;
+    const statsMap = (statsSnap?.exists() ? statsSnap.data() : {}) as Record<string, any>;
+
+    const ads: SponsorAdWithStats[] = rawAds
+      .map((ad) => {
+        const s = statsMap[ad.id] || {};
+        return {
+          ...ad,
+          stats: {
+            impressions: Number(s.impressions) || 0,
+            clicks: Number(s.clicks) || 0,
+            hoverCount: Number(s.hoverCount) || 0,
+            totalHoverMs: Number(s.totalHoverMs) || 0,
+            totalViewMs: Number(s.totalViewMs) || 0,
+            lastClickedAtMs: Number(s.lastClickedAtMs) || undefined,
+          },
+        };
+      })
+      .sort((a, b) => {
+        if (a.side !== b.side) return a.side === "left" ? -1 : 1;
+        return (a.order || 0) - (b.order || 0);
+      });
+
+    const rawClicks: AdClickEvent[] = Array.isArray(clicksSnap?.data()?.recent)
+      ? clicksSnap!.data()!.recent
+      : [];
+    const recentClicks = [...rawClicks].sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 100);
+
+    return { ads, recentClicks, totalSpots };
+  } catch (err) {
+    console.warn("Failed to fetch admin sponsor ads:", err);
+    return { ads: [], recentClicks: [], totalSpots: 10 };
+  }
+}
+
+/**
+ * Create or update a sponsor ad from the Admin Dashboard.
+ */
+export async function saveSponsorAd(adInput: Omit<SponsorAd, "id"> & { id?: string }): Promise<SponsorAd> {
+  if (!db) throw new Error("Firestore not initialized");
+  const ref = doc(db, "analytics", "sponsor_ads");
+  const snap = await getDoc(ref).catch(() => null);
+  const existing: SponsorAd[] = Array.isArray(snap?.data()?.ads) ? snap!.data()!.ads : [];
+
+  const now = Date.now();
+  const id = adInput.id || `ad_${now}_${Math.random().toString(36).slice(2, 6)}`;
+  const prev = existing.find((a) => a.id === id);
+
+  const cleanAd: SponsorAd = {
+    id,
+    name: adInput.name.trim(),
+    tagline: adInput.tagline.trim(),
+    url: adInput.url.trim(),
+    logoUrl: adInput.logoUrl?.trim() || "",
+    emoji: adInput.emoji?.trim() || "",
+    accentColor: adInput.accentColor || "#10b981",
+    side: adInput.side === "right" ? "right" : "left",
+    order: Number(adInput.order) || 1,
+    active: Boolean(adInput.active),
+    createdAtMs: prev?.createdAtMs || now,
+    updatedAtMs: now,
+  };
+
+  const nextAds = prev
+    ? existing.map((a) => (a.id === id ? cleanAd : a))
+    : [...existing, cleanAd];
+
+  await setDoc(ref, { ads: nextAds, updatedAt: serverTimestamp() }, { merge: true });
+  return cleanAd;
+}
+
+/**
+ * Delete a sponsor ad from the Admin Dashboard.
+ */
+export async function deleteSponsorAd(adId: string): Promise<void> {
+  if (!db) return;
+  const ref = doc(db, "analytics", "sponsor_ads");
+  const snap = await getDoc(ref).catch(() => null);
+  const existing: SponsorAd[] = Array.isArray(snap?.data()?.ads) ? snap!.data()!.ads : [];
+  const nextAds = existing.filter((a) => a.id !== adId);
+  await setDoc(ref, { ads: nextAds, updatedAt: serverTimestamp() }, { merge: true });
+}
+
+/**
+ * Toggle a sponsor ad active/paused state.
+ */
+export async function toggleSponsorAdActive(adId: string, active: boolean): Promise<void> {
+  if (!db) return;
+  const ref = doc(db, "analytics", "sponsor_ads");
+  const snap = await getDoc(ref).catch(() => null);
+  const existing: SponsorAd[] = Array.isArray(snap?.data()?.ads) ? snap!.data()!.ads : [];
+  const nextAds = existing.map((a) =>
+    a.id === adId ? { ...a, active, updatedAtMs: Date.now() } : a
+  );
+  await setDoc(ref, { ads: nextAds, updatedAt: serverTimestamp() }, { merge: true });
+}
+
+/**
+ * Record an ad impression (once per session per ad).
+ */
+export async function recordAdImpression(adId: string): Promise<void> {
+  if (!db || typeof window === "undefined" || !adId) return;
+  const sessionKey = `mg_ad_imp_${adId}`;
+  try {
+    if (sessionStorage.getItem(sessionKey)) return;
+    sessionStorage.setItem(sessionKey, "1");
+  } catch {}
+
+  try {
+    const statsRef = doc(db, "analytics", "sponsor_ad_stats");
+    await setDoc(
+      statsRef,
+      {
+        [adId]: {
+          impressions: increment(1),
+        },
+        lastUpdated: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {}
+}
+
+/**
+ * Flush accumulated hover count, hover duration, and visible dwell time for an ad.
+ */
+export async function recordAdEngagement(
+  adId: string,
+  delta: { hoverCount?: number; hoverMs?: number; viewMs?: number }
+): Promise<void> {
+  if (!db || typeof window === "undefined" || !adId) return;
+  const hoverCount = Math.max(0, Math.round(delta.hoverCount || 0));
+  const hoverMs = Math.max(0, Math.min(300_000, Math.round(delta.hoverMs || 0)));
+  const viewMs = Math.max(0, Math.min(600_000, Math.round(delta.viewMs || 0)));
+  if (hoverCount === 0 && hoverMs === 0 && viewMs === 0) return;
+
+  try {
+    const statsRef = doc(db, "analytics", "sponsor_ad_stats");
+    const updatePayload: Record<string, any> = {};
+    if (hoverCount > 0) updatePayload.hoverCount = increment(hoverCount);
+    if (hoverMs > 0) updatePayload.totalHoverMs = increment(hoverMs);
+    if (viewMs > 0) updatePayload.totalViewMs = increment(viewMs);
+
+    await setDoc(
+      statsRef,
+      {
+        [adId]: updatePayload,
+        lastUpdated: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {}
+}
+
+/**
+ * Record a sponsor ad click + engagement context (hoverMs, viewMs, country, platform).
+ */
+export async function recordAdClick(
+  ad: SponsorAd,
+  context: { hoverMs?: number; viewMs?: number } = {}
+): Promise<void> {
+  if (!db || typeof window === "undefined") return;
+  try {
+    const now = Date.now();
+    const platform = (window as any).__TAURI__ ? "Tauri Desktop" : "Web Browser";
+    const geo = resolveClientGeo();
+    const hoverMs = Math.max(0, Math.min(300_000, Math.round(context.hoverMs || 0)));
+    const viewMs = Math.max(0, Math.min(600_000, Math.round(context.viewMs || 0)));
+
+    const statsRef = doc(db, "analytics", "sponsor_ad_stats");
+    await setDoc(
+      statsRef,
+      {
+        [ad.id]: {
+          clicks: increment(1),
+          lastClickedAtMs: now,
+        },
+        lastUpdated: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    const clicksRef = doc(db, "analytics", "sponsor_ad_clicks");
+    const event: AdClickEvent = {
+      id: `clk_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      adId: ad.id,
+      adName: ad.name,
+      side: ad.side,
+      platform,
+      hoverMs,
+      viewMs,
+      country: geo.country || undefined,
+      ts: now,
+    };
+    await setDoc(
+      clicksRef,
+      {
+        recent: arrayUnion(event),
+        lastUpdated: serverTimestamp(),
+      },
+      { merge: true }
+    );
+  } catch {}
+}
+
+export { EMPTY_AD_STATS };
 

@@ -9,6 +9,7 @@ import Link from "next/link";
 import JSZip from "jszip";
 import { useFlutterwave, closePaymentModal } from "flutterwave-react-v3";
 import { initAnonymousUser, recordPaymentTransaction, recordDownloadActivity, recordHeartbeat, recordSupportClick, auth } from "../lib/firebase";
+import SponsorRails from "../components/SponsorRails";
 
 interface SecurityReport {
   is_safe: boolean;
@@ -1979,6 +1980,8 @@ export default function App() {
           </div>
         </div>
       )}
+      {/* TrustMRR-style Left & Right App Promo / Sponsor Rails */}
+      <SponsorRails theme={theme} />
     </div>
   );
 }

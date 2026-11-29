@@ -4,12 +4,21 @@ import { useState, useEffect } from "react";
 import Link from "next/link";
 import {
   fetchAdminMetrics,
+  fetchAdminSponsorAds,
   signInWithGoogle,
   UserProfile,
   PaymentRecord,
   DownloadActivity,
   HourlyTrafficItem,
+  DailyGrowthItem,
+  GrowthSummary,
+  CountryStat,
+  OsStat,
+  DomainStat,
+  SponsorAdWithStats,
+  AdClickEvent,
 } from "../../lib/firebase";
+import AdminSponsorManager from "../../components/AdminSponsorManager";
 
 // SVG Icons
 const UserIcon = () => (
@@ -224,7 +233,9 @@ export default function AdminPage() {
   const [authError, setAuthError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<"overview" | "realtime" | "retention" | "downloads" | "users" | "payments">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "realtime" | "retention" | "downloads" | "users" | "payments" | "ads">("overview");
+  const [sponsorAds, setSponsorAds] = useState<SponsorAdWithStats[]>([]);
+  const [adClicks, setAdClicks] = useState<AdClickEvent[]>([]);
 
   // Admin Theme Switcher (Dark / Light)
   const [adminTheme, setAdminTheme] = useState<"dark" | "light">("dark");
@@ -244,6 +255,11 @@ export default function AdminPage() {
   const [filterDate, setFilterDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [filterHour, setFilterHour] = useState<number>(() => new Date().getHours());
 
+  // Growth Chart Controls
+  const [growthWindow, setGrowthWindow] = useState<14 | 30>(14);
+  const [growthMetric, setGrowthMetric] = useState<"newUsers" | "totalUsers" | "activeUsers" | "exports">("newUsers");
+  const [hoveredGrowthIdx, setHoveredGrowthIdx] = useState<number | null>(null);
+
   const [metrics, setMetrics] = useState<{
     totalUsers: number;
     activeNow: number;
@@ -252,6 +268,12 @@ export default function AdminPage() {
     active1h: number;
     active24h: number;
     hourlyTraffic: HourlyTrafficItem[];
+    dailyGrowth: DailyGrowthItem[];
+    growthSummary: GrowthSummary;
+    countries: CountryStat[];
+    knownCountryUsers: number;
+    osBreakdown: OsStat[];
+    topDomains: DomainStat[];
     dau: number;
     wau: number;
     mau: number;
@@ -280,6 +302,20 @@ export default function AdminPage() {
     active1h: 0,
     active24h: 0,
     hourlyTraffic: [],
+    dailyGrowth: [],
+    growthSummary: {
+      newToday: 0,
+      newYesterday: 0,
+      newLast7d: 0,
+      newPrev7d: 0,
+      wowGrowthPct: 0,
+      avgNewPerDay: 0,
+      peakNewDay: { date: "", label: "N/A", count: 0 },
+    },
+    countries: [],
+    knownCountryUsers: 0,
+    osBreakdown: [],
+    topDomains: [],
     dau: 0,
     wau: 0,
     mau: 0,
@@ -321,11 +357,16 @@ export default function AdminPage() {
     if (!silent) setLoading(true);
     setLoadError("");
     try {
-      const data = await fetchAdminMetrics();
+      const [data, adsData] = await Promise.all([
+        fetchAdminMetrics(),
+        fetchAdminSponsorAds().catch(() => ({ ads: [], recentClicks: [], totalSpots: 10 })),
+      ]);
       if ((data as any).error) {
         setLoadError((data as any).error);
       }
       setMetrics(data as any);
+      setSponsorAds(adsData.ads);
+      setAdClicks(adsData.recentClicks);
       setLastRefreshedAt(new Date().toLocaleTimeString());
     } catch (err: any) {
       console.error("Failed to load metrics:", err);
@@ -725,7 +766,32 @@ export default function AdminPage() {
           >
             💖 Supporters &amp; Intent ({metrics.totalSupportClicks} clicks • ${metrics.totalRevenue.toFixed(2)})
           </button>
+          <button
+            className={`tab-btn ${activeTab === "ads" ? "active" : ""}`}
+            onClick={() => setActiveTab("ads")}
+            style={{
+              padding: "0.55rem 1.15rem",
+              borderRadius: "10px",
+              fontSize: "0.9rem",
+              cursor: "pointer",
+              background: activeTab === "ads" ? "rgba(255, 102, 0, 0.18)" : undefined,
+              borderColor: activeTab === "ads" ? "#ff6600" : undefined,
+              color: activeTab === "ads" ? "#ff6600" : undefined,
+            }}
+          >
+            📣 Ads &amp; Sponsors ({sponsorAds.filter((a) => a.active).length} live • {sponsorAds.reduce((s, a) => s + a.stats.clicks, 0)} clicks)
+          </button>
         </div>
+
+        {/* Ads & Sponsors Manager Tab */}
+        {activeTab === "ads" && (
+          <AdminSponsorManager
+            ads={sponsorAds}
+            recentClicks={adClicks}
+            adminTheme={adminTheme}
+            onReload={() => loadMetrics(true)}
+          />
+        )}
 
         {/* Overview Tab */}
         {(activeTab === "overview" || activeTab === "retention" || activeTab === "downloads") && (
@@ -1015,6 +1081,373 @@ export default function AdminPage() {
                       title="Web"
                     ></div>
                   </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Growth Rate & Daily Acquisition SVG Chart */}
+            {(() => {
+              const series = (metrics.dailyGrowth || []).slice(-growthWindow);
+              const values = series.map((d) => d[growthMetric] || 0);
+              const maxVal = Math.max(...values, 1);
+              const minVal = growthMetric === "totalUsers" ? Math.min(...values) : 0;
+              const span = Math.max(maxVal - minVal, 1);
+              const svgW = 860;
+              const svgH = 220;
+              const padL = 42;
+              const padR = 18;
+              const padT = 18;
+              const padB = 34;
+              const plotW = svgW - padL - padR;
+              const plotH = svgH - padT - padB;
+
+              const points = series.map((d, idx) => {
+                const x = series.length > 1 ? padL + (idx / (series.length - 1)) * plotW : padL + plotW / 2;
+                const y = padT + plotH - (((d[growthMetric] || 0) - minVal) / span) * plotH;
+                return { x, y, item: d, val: d[growthMetric] || 0 };
+              });
+
+              const linePath = points
+                .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+                .join(" ");
+              const areaPath =
+                points.length > 0
+                  ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+                  : "";
+
+              const metricColor =
+                growthMetric === "newUsers"
+                  ? "#10b981"
+                  : growthMetric === "totalUsers"
+                  ? "#ff6600"
+                  : growthMetric === "activeUsers"
+                  ? "#3b82f6"
+                  : "#a855f7";
+
+              const gs = metrics.growthSummary;
+              const todayDelta = gs.newToday - gs.newYesterday;
+              const activeHover = hoveredGrowthIdx !== null ? points[hoveredGrowthIdx] : null;
+
+              return (
+                <div className="card" style={{ padding: "1.75rem", marginBottom: "2rem" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "1rem", marginBottom: "1.25rem" }}>
+                    <div>
+                      <h3 style={{ fontSize: "1.2rem", fontWeight: "700", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                        📈 Growth Rate &amp; Daily Trajectory
+                      </h3>
+                      <p style={{ fontSize: "0.825rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                        Track daily user acquisition velocity, cumulative growth, DAU trend, and daily export volume.
+                      </p>
+                    </div>
+
+                    <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                      {(
+                        [
+                          { id: "newUsers", label: "New Users / Day" },
+                          { id: "totalUsers", label: "Cumulative Users" },
+                          { id: "activeUsers", label: "Active Users / Day" },
+                          { id: "exports", label: "Exports / Day" },
+                        ] as const
+                      ).map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setGrowthMetric(tab.id)}
+                          style={{
+                            padding: "0.35rem 0.75rem",
+                            borderRadius: "8px",
+                            fontSize: "0.78rem",
+                            fontWeight: "600",
+                            cursor: "pointer",
+                            border: growthMetric === tab.id ? `1px solid ${metricColor}` : "1px solid var(--border-subtle)",
+                            background: growthMetric === tab.id ? `${metricColor}22` : "transparent",
+                            color: growthMetric === tab.id ? metricColor : "var(--text-muted)",
+                          }}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+
+                      <div style={{ display: "flex", borderRadius: "8px", overflow: "hidden", border: "1px solid var(--border-subtle)", marginLeft: "0.25rem" }}>
+                        {([14, 30] as const).map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            onClick={() => setGrowthWindow(w)}
+                            style={{
+                              padding: "0.35rem 0.65rem",
+                              fontSize: "0.75rem",
+                              fontWeight: "700",
+                              cursor: "pointer",
+                              border: "none",
+                              background: growthWindow === w ? "rgba(255, 102, 0, 0.2)" : "transparent",
+                              color: growthWindow === w ? "#ff6600" : "var(--text-muted)",
+                            }}
+                          >
+                            {w}D
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Growth KPI Strip */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.85rem", marginBottom: "1.25rem" }}>
+                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(16, 185, 129, 0.08)", border: "1px solid rgba(16, 185, 129, 0.22)" }}>
+                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>New Users Today</div>
+                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginTop: "0.2rem" }}>
+                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: "#10b981" }}>{gs.newToday}</span>
+                        <span style={{ fontSize: "0.75rem", fontWeight: "600", color: todayDelta >= 0 ? "#10b981" : "#f59e0b" }}>
+                          {todayDelta >= 0 ? `+${todayDelta}` : todayDelta} vs yest ({gs.newYesterday})
+                        </span>
+                      </div>
+                    </div>
+
+                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(59, 130, 246, 0.08)", border: "1px solid rgba(59, 130, 246, 0.22)" }}>
+                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>Avg Acquisition (7D)</div>
+                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", marginTop: "0.2rem" }}>
+                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: "#3b82f6" }}>{gs.avgNewPerDay.toFixed(1)}</span>
+                        <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>users / day ({gs.newLast7d} in 7d)</span>
+                      </div>
+                    </div>
+
+                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(255, 102, 0, 0.08)", border: "1px solid rgba(255, 102, 0, 0.22)" }}>
+                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>Week-over-Week Growth</div>
+                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginTop: "0.2rem" }}>
+                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: gs.wowGrowthPct >= 0 ? "#10b981" : "#ef4444" }}>
+                          {gs.wowGrowthPct >= 0 ? "+" : ""}{gs.wowGrowthPct.toFixed(1)}%
+                        </span>
+                        <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>vs prev 7d ({gs.newPrev7d})</span>
+                      </div>
+                    </div>
+
+                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(168, 85, 247, 0.08)", border: "1px solid rgba(168, 85, 247, 0.22)" }}>
+                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>Peak Acquisition Day</div>
+                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginTop: "0.2rem" }}>
+                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: "#a855f7" }}>{gs.peakNewDay.count}</span>
+                        <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>on {gs.peakNewDay.label}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Interactive SVG Area/Line Chart */}
+                  <div style={{ position: "relative", width: "100%", background: adminTheme === "light" ? "rgba(0,0,0,0.03)" : "rgba(0,0,0,0.22)", borderRadius: "12px", padding: "0.75rem 0.5rem 0.25rem", border: "1px solid var(--border-subtle)" }}>
+                    {activeHover && (
+                      <div
+                        style={{
+                          position: "absolute",
+                          top: "10px",
+                          right: "14px",
+                          padding: "0.45rem 0.75rem",
+                          borderRadius: "8px",
+                          background: adminTheme === "light" ? "#ffffff" : "#18181b",
+                          border: `1px solid ${metricColor}`,
+                          fontSize: "0.78rem",
+                          zIndex: 5,
+                          boxShadow: "0 4px 12px rgba(0,0,0,0.25)",
+                        }}
+                      >
+                        <strong style={{ color: metricColor }}>{activeHover.item.label}</strong> ({activeHover.item.date}):{" "}
+                        <strong>{activeHover.item.newUsers}</strong> new • <strong>{activeHover.item.totalUsers}</strong> total •{" "}
+                        <strong>{activeHover.item.activeUsers}</strong> active • <strong>{activeHover.item.exports}</strong> exports
+                      </div>
+                    )}
+
+                    <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", height: "220px", display: "block", overflow: "visible" }}>
+                      <defs>
+                        <linearGradient id="growthAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor={metricColor} stopOpacity="0.38" />
+                          <stop offset="100%" stopColor={metricColor} stopOpacity="0.02" />
+                        </linearGradient>
+                      </defs>
+
+                      {/* Horizontal Gridlines & Y-Axis ticks */}
+                      {[0, 0.25, 0.5, 0.75, 1].map((t, i) => {
+                        const y = padT + plotH * (1 - t);
+                        const tickVal = Math.round(minVal + span * t);
+                        return (
+                          <g key={i}>
+                            <line
+                              x1={padL}
+                              y1={y}
+                              x2={svgW - padR}
+                              y2={y}
+                              stroke={adminTheme === "light" ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.08)"}
+                              strokeDasharray="3 3"
+                            />
+                            <text
+                              x={padL - 8}
+                              y={y + 4}
+                              textAnchor="end"
+                              fontSize="11"
+                              fill="currentColor"
+                              opacity={0.55}
+                            >
+                              {tickVal}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Area & Line */}
+                      {areaPath && <path d={areaPath} fill="url(#growthAreaGrad)" />}
+                      {linePath && (
+                        <path
+                          d={linePath}
+                          fill="none"
+                          stroke={metricColor}
+                          strokeWidth="2.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+
+                      {/* Data Points & X-Axis Labels */}
+                      {points.map((p, idx) => {
+                        const showLabel =
+                          growthWindow === 14
+                            ? idx % 2 === 0 || idx === points.length - 1
+                            : idx % 5 === 0 || idx === points.length - 1;
+                        const isHovered = hoveredGrowthIdx === idx;
+                        return (
+                          <g
+                            key={p.item.date}
+                            onMouseEnter={() => setHoveredGrowthIdx(idx)}
+                            onMouseLeave={() => setHoveredGrowthIdx(null)}
+                            style={{ cursor: "pointer" }}
+                          >
+                            <circle cx={p.x} cy={p.y} r={12} fill="transparent" />
+                            <circle
+                              cx={p.x}
+                              cy={p.y}
+                              r={isHovered ? 5.5 : 3.2}
+                              fill={metricColor}
+                              stroke={adminTheme === "light" ? "#ffffff" : "#111827"}
+                              strokeWidth="1.5"
+                            />
+                            {showLabel && (
+                              <text
+                                x={p.x}
+                                y={svgH - 10}
+                                textAnchor="middle"
+                                fontSize="10.5"
+                                fill="currentColor"
+                                opacity={isHovered ? 0.95 : 0.6}
+                              >
+                                {p.item.label}
+                              </text>
+                            )}
+                          </g>
+                        );
+                      })}
+                    </svg>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Countries, Top Source Domains & OS Breakdown Row */}
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(310px, 1fr))", gap: "1.5rem", marginBottom: "2rem" }}>
+              {/* Countries & Regions */}
+              <div className="card" style={{ padding: "1.5rem" }}>
+                <h3 style={{ fontSize: "1.1rem", fontWeight: "700", marginBottom: "0.3rem" }}>
+                  🌍 Countries &amp; Regions
+                </h3>
+                <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.1rem" }}>
+                  {metrics.knownCountryUsers > 0
+                    ? `Detected from ${metrics.knownCountryUsers} of ${metrics.totalUsers} users (older users backfill automatically on next launch).`
+                    : "Country tracking is now live — populates automatically as users open the app."}
+                </p>
+
+                {metrics.countries.length === 0 ? (
+                  <div style={{ padding: "1.5rem 0.5rem", textAlign: "center", color: "var(--text-muted)", fontSize: "0.85rem" }}>
+                    No geo/timezone records yet. Once users open the updated build, their countries will appear here in real time.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+                    {metrics.countries.slice(0, 8).map((c) => (
+                      <div key={c.country}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem", marginBottom: "0.3rem" }}>
+                          <span>{c.flag} {c.country}</span>
+                          <strong>{c.count} <span style={{ color: "var(--text-muted)", fontWeight: "500" }}>({c.pct}%)</span></strong>
+                        </div>
+                        <div style={{ width: "100%", height: "7px", background: "rgba(255,255,255,0.06)", borderRadius: "4px", overflow: "hidden" }}>
+                          <div style={{ width: `${Math.max(4, c.pct)}%`, height: "100%", background: "linear-gradient(90deg, #10b981, #34d399)", borderRadius: "4px" }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Top Source Domains */}
+              <div className="card" style={{ padding: "1.5rem" }}>
+                <h3 style={{ fontSize: "1.1rem", fontWeight: "700", marginBottom: "0.3rem" }}>
+                  🌐 Top Source Domains
+                </h3>
+                <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.1rem" }}>
+                  Most popular websites &amp; platforms from recent {metrics.recentDownloads.length} exports.
+                </p>
+
+                {metrics.topDomains.length === 0 ? (
+                  <div style={{ padding: "1.5rem 0.5rem", textAlign: "center", color: "var(--text-muted)", fontSize: "0.85rem" }}>
+                    No domain export records yet.
+                  </div>
+                ) : (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+                    {metrics.topDomains.slice(0, 8).map((dom) => (
+                      <div key={dom.domain}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.84rem", marginBottom: "0.3rem", gap: "0.5rem" }}>
+                          <span style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{dom.domain}</span>
+                          <span style={{ whiteSpace: "nowrap" }}>
+                            <strong>{dom.count}</strong>{" "}
+                            <span style={{ color: "var(--text-muted)", fontSize: "0.75rem" }}>({dom.pct}%)</span>
+                          </span>
+                        </div>
+                        <div style={{ width: "100%", height: "7px", background: "rgba(255,255,255,0.06)", borderRadius: "4px", overflow: "hidden" }}>
+                          <div style={{ width: `${Math.max(4, dom.pct)}%`, height: "100%", background: "linear-gradient(90deg, #ff6600, #ff944d)", borderRadius: "4px" }} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Operating Systems & Devices */}
+              <div className="card" style={{ padding: "1.5rem" }}>
+                <h3 style={{ fontSize: "1.1rem", fontWeight: "700", marginBottom: "0.3rem" }}>
+                  💻 Operating Systems &amp; Devices
+                </h3>
+                <p style={{ fontSize: "0.8rem", color: "var(--text-muted)", marginBottom: "1.1rem" }}>
+                  OS distribution across all {metrics.totalUsers} unique users.
+                </p>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+                  {metrics.osBreakdown.map((item) => {
+                    const icon =
+                      item.os === "Windows"
+                        ? "🪟"
+                        : item.os === "macOS"
+                        ? "🍎"
+                        : item.os === "Android"
+                        ? "🤖"
+                        : item.os === "iOS"
+                        ? "📱"
+                        : item.os === "Linux"
+                        ? "🐧"
+                        : "💻";
+                    return (
+                      <div key={item.os}>
+                        <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem", marginBottom: "0.3rem" }}>
+                          <span>{icon} {item.os}</span>
+                          <strong>{item.count} <span style={{ color: "var(--text-muted)", fontWeight: "500" }}>({item.pct}%)</span></strong>
+                        </div>
+                        <div style={{ width: "100%", height: "7px", background: "rgba(255,255,255,0.06)", borderRadius: "4px", overflow: "hidden" }}>
+                          <div style={{ width: `${Math.max(4, item.pct)}%`, height: "100%", background: "linear-gradient(90deg, #3b82f6, #60a5fa)", borderRadius: "4px" }} />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             </div>

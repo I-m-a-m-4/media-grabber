@@ -34,6 +34,14 @@ service cloud.firestore {
       allow create: if true;
       allow read: if true;
     }
+
+    // Sponsor ads & ad click events
+    match /sponsor_ads/{adId} {
+      allow read, write: if true;
+    }
+    match /ad_events/{eventId} {
+      allow create, read: if true;
+    }
   }
 }
 
