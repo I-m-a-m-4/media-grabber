@@ -27,7 +27,15 @@ function hexToRgb(hex: string): { r: number; g: number; b: number } {
   };
 }
 
-function SponsorCard({ ad, theme }: { ad: SponsorAd; theme: "dark" | "light" }) {
+function SponsorCard({
+  ad,
+  theme,
+  sizeMode = "standard",
+}: {
+  ad: SponsorAd;
+  theme: "dark" | "light";
+  sizeMode?: "hero" | "large" | "standard";
+}) {
   const cardRef = useRef<HTMLAnchorElement | null>(null);
   const hoverStartRef = useRef<number | null>(null);
   const visibleStartRef = useRef<number | null>(null);
@@ -120,6 +128,12 @@ function SponsorCard({ ad, theme }: { ad: SponsorAd; theme: "dark" | "light" }) 
 
   const animClass =
     ad.animation && ad.animation !== "none" ? `sponsor-anim-${ad.animation}` : "";
+  const sizeClass =
+    sizeMode === "hero"
+      ? "sponsor-rail-card-hero"
+      : sizeMode === "large"
+      ? "sponsor-rail-card-large"
+      : "";
 
   return (
     <a
@@ -127,7 +141,7 @@ function SponsorCard({ ad, theme }: { ad: SponsorAd; theme: "dark" | "light" }) 
       href={ad.url}
       target="_blank"
       rel="noopener noreferrer"
-      className={`sponsor-rail-card ${animClass}`.trim()}
+      className={`sponsor-rail-card ${sizeClass} ${animClass}`.trim()}
       onMouseEnter={() => {
         setHovered(true);
         hoverStartRef.current = Date.now();
@@ -159,29 +173,41 @@ function SponsorCard({ ad, theme }: { ad: SponsorAd; theme: "dark" | "light" }) 
       style={
         {
           "--ad-rgb": `${r}, ${g}, ${b}`,
-          background: `rgba(${r}, ${g}, ${b}, ${bgOpacity})`,
-          border: `1px solid rgba(${r}, ${g}, ${b}, ${borderOpacity})`,
-          boxShadow: hovered ? `0 8px 24px rgba(${r}, ${g}, ${b}, 0.22)` : undefined,
+          background:
+            sizeMode === "hero"
+              ? `linear-gradient(160deg, rgba(${r}, ${g}, ${b}, ${theme === "light" ? 0.14 : 0.28}) 0%, rgba(${r}, ${g}, ${b}, ${theme === "light" ? 0.06 : 0.12}) 100%)`
+              : `rgba(${r}, ${g}, ${b}, ${bgOpacity})`,
+          border: `1px solid rgba(${r}, ${g}, ${b}, ${sizeMode === "hero" ? borderOpacity + 0.12 : borderOpacity})`,
+          boxShadow: hovered
+            ? `0 12px 30px rgba(${r}, ${g}, ${b}, 0.28)`
+            : sizeMode === "hero"
+            ? `0 8px 28px rgba(${r}, ${g}, ${b}, 0.14)`
+            : undefined,
         } as React.CSSProperties
       }
     >
-      {ad.badge && <span className="sponsor-rail-badge">{ad.badge}</span>}
+      {(ad.badge || sizeMode === "hero") && (
+        <span className="sponsor-rail-badge">{ad.badge || "FEATURED"}</span>
+      )}
       <div
         className="sponsor-rail-icon"
         style={{
           background: `rgba(${r}, ${g}, ${b}, ${theme === "light" ? 0.18 : 0.28})`,
-          border: `1px solid rgba(${r}, ${g}, ${b}, 0.4)`,
+          border: `1px solid rgba(${r}, ${g}, ${b}, 0.45)`,
+          boxShadow: `0 6px 18px rgba(${r}, ${g}, ${b}, 0.22)`,
         }}
       >
         {ad.logoUrl ? (
           <img src={ad.logoUrl} alt={ad.name} className="sponsor-rail-logo-img" />
         ) : ad.emoji ? (
-          <span style={{ fontSize: "1.1rem", lineHeight: 1 }}>{ad.emoji}</span>
+          <span style={{ fontSize: sizeMode === "hero" ? "1.9rem" : sizeMode === "large" ? "1.45rem" : "1.25rem", lineHeight: 1 }}>
+            {ad.emoji}
+          </span>
         ) : (
           <span
             style={{
               fontWeight: 800,
-              fontSize: "0.95rem",
+              fontSize: sizeMode === "hero" ? "1.5rem" : "1.1rem",
               color: theme === "light" ? `rgb(${r},${g},${b})` : "#ffffff",
             }}
           >
@@ -191,6 +217,10 @@ function SponsorCard({ ad, theme }: { ad: SponsorAd; theme: "dark" | "light" }) 
       </div>
       <div className="sponsor-rail-name">{ad.name}</div>
       <div className="sponsor-rail-tagline">{ad.tagline}</div>
+      <div className="sponsor-rail-cta">
+        <span>{sizeMode === "hero" ? "Explore App" : "Visit"}</span>
+        <span aria-hidden="true">→</span>
+      </div>
     </a>
   );
 }
@@ -215,30 +245,35 @@ export default function SponsorRails({ theme }: { theme: "dark" | "light" }) {
 
   if (ads.length === 0) return null;
 
+  const leftSizeMode: "hero" | "large" | "standard" =
+    leftAds.length === 1 ? "hero" : leftAds.length === 2 ? "large" : "standard";
+  const rightSizeMode: "hero" | "large" | "standard" =
+    rightAds.length === 1 ? "hero" : rightAds.length === 2 ? "large" : "standard";
+
   return (
     <>
-      {/* Wide-screen Fixed Left Rail (TrustMRR-style) */}
+      {/* Wide-screen Fixed Left Rail (TrustMRR-style, auto-scales for prominence) */}
       {leftAds.length > 0 && (
         <aside className="sponsor-rail sponsor-rail-left" aria-label="Featured Apps">
           {leftAds.map((ad) => (
-            <SponsorCard key={ad.id} ad={ad} theme={theme} />
+            <SponsorCard key={ad.id} ad={ad} theme={theme} sizeMode={leftSizeMode} />
           ))}
         </aside>
       )}
 
-      {/* Wide-screen Fixed Right Rail (TrustMRR-style) */}
+      {/* Wide-screen Fixed Right Rail (TrustMRR-style, auto-scales for prominence) */}
       {(rightAds.length > 0 || spotsLeft > 0) && (
         <aside className="sponsor-rail sponsor-rail-right" aria-label="Sponsored Apps">
           {rightAds.map((ad) => (
-            <SponsorCard key={ad.id} ad={ad} theme={theme} />
+            <SponsorCard key={ad.id} ad={ad} theme={theme} sizeMode={rightSizeMode} />
           ))}
           {spotsLeft > 0 && (
             <a
               href="mailto:belloimam431@gmail.com?subject=Promote%20App%20on%20Media%20Grabber"
               className="sponsor-rail-advertise"
             >
-              <span style={{ fontSize: "0.95rem" }}>📣</span>
-              <span className="sponsor-rail-adv-title">Advertise</span>
+              <span style={{ fontSize: "1.05rem" }}>📣</span>
+              <span className="sponsor-rail-adv-title">Advertise Here</span>
               <span className="sponsor-rail-adv-sub">
                 {spotsLeft}/{totalSpots} spots left
               </span>
@@ -250,9 +285,14 @@ export default function SponsorRails({ theme }: { theme: "dark" | "light" }) {
       {/* Compact Horizontal Strip for smaller screens (< 1340px) */}
       <section className="sponsor-mobile-strip" aria-label="Featured Apps">
         <div className="sponsor-mobile-label">Featured Apps &amp; Sponsors</div>
-        <div className="sponsor-mobile-grid">
+        <div className={`sponsor-mobile-grid ${ads.length === 1 ? "sponsor-mobile-single" : ""}`}>
           {ads.slice(0, 6).map((ad) => (
-            <SponsorCard key={`m_${ad.id}`} ad={ad} theme={theme} />
+            <SponsorCard
+              key={`m_${ad.id}`}
+              ad={ad}
+              theme={theme}
+              sizeMode={ads.length === 1 ? "large" : "standard"}
+            />
           ))}
         </div>
       </section>

@@ -194,11 +194,8 @@ export default function AdminSponsorManager({
       return;
     }
 
-    const apiKey = process.env.NEXT_PUBLIC_IMGBB_API_KEY;
-    if (!apiKey) {
-      setUploadError("Missing NEXT_PUBLIC_IMGBB_API_KEY in environment.");
-      return;
-    }
+    const apiKey =
+      process.env.NEXT_PUBLIC_IMGBB_API_KEY || "2ec1d17c7ad748bbb605eda60a54a896";
 
     setUploadingImg(true);
     setUploadError("");

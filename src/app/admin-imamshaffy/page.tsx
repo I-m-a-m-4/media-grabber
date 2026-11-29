@@ -19,6 +19,7 @@ import {
   AdClickEvent,
 } from "../../lib/firebase";
 import AdminSponsorManager from "../../components/AdminSponsorManager";
+import GrowthAnalyticsPanel from "../../components/GrowthAnalyticsPanel";
 
 // SVG Icons
 const UserIcon = () => (
@@ -255,11 +256,6 @@ export default function AdminPage() {
   const [filterDate, setFilterDate] = useState<string>(() => new Date().toISOString().slice(0, 10));
   const [filterHour, setFilterHour] = useState<number>(() => new Date().getHours());
 
-  // Growth Chart Controls
-  const [growthWindow, setGrowthWindow] = useState<14 | 30>(14);
-  const [growthMetric, setGrowthMetric] = useState<"newUsers" | "totalUsers" | "activeUsers" | "exports">("newUsers");
-  const [hoveredGrowthIdx, setHoveredGrowthIdx] = useState<number | null>(null);
-
   const [metrics, setMetrics] = useState<{
     totalUsers: number;
     activeNow: number;
@@ -309,7 +305,13 @@ export default function AdminPage() {
       newLast7d: 0,
       newPrev7d: 0,
       wowGrowthPct: 0,
+      newLast30d: 0,
+      newPrev30d: 0,
+      momGrowthPct: 0,
       avgNewPerDay: 0,
+      projected30dUsers: 0,
+      nextMilestone: { target: 100, etaDays: null, pct: 0 },
+      dayOfWeekStats: [],
       peakNewDay: { date: "", label: "N/A", count: 0 },
     },
     countries: [],
@@ -1085,266 +1087,13 @@ export default function AdminPage() {
               </div>
             </div>
 
-            {/* Growth Rate & Daily Acquisition SVG Chart */}
-            {(() => {
-              const series = (metrics.dailyGrowth || []).slice(-growthWindow);
-              const values = series.map((d) => d[growthMetric] || 0);
-              const maxVal = Math.max(...values, 1);
-              const minVal = growthMetric === "totalUsers" ? Math.min(...values) : 0;
-              const span = Math.max(maxVal - minVal, 1);
-              const svgW = 860;
-              const svgH = 220;
-              const padL = 42;
-              const padR = 18;
-              const padT = 18;
-              const padB = 34;
-              const plotW = svgW - padL - padR;
-              const plotH = svgH - padT - padB;
-
-              const points = series.map((d, idx) => {
-                const x = series.length > 1 ? padL + (idx / (series.length - 1)) * plotW : padL + plotW / 2;
-                const y = padT + plotH - (((d[growthMetric] || 0) - minVal) / span) * plotH;
-                return { x, y, item: d, val: d[growthMetric] || 0 };
-              });
-
-              const linePath = points
-                .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
-                .join(" ");
-              const areaPath =
-                points.length > 0
-                  ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
-                  : "";
-
-              const metricColor =
-                growthMetric === "newUsers"
-                  ? "#10b981"
-                  : growthMetric === "totalUsers"
-                  ? "#ff6600"
-                  : growthMetric === "activeUsers"
-                  ? "#3b82f6"
-                  : "#a855f7";
-
-              const gs = metrics.growthSummary;
-              const todayDelta = gs.newToday - gs.newYesterday;
-              const activeHover = hoveredGrowthIdx !== null ? points[hoveredGrowthIdx] : null;
-
-              return (
-                <div className="card" style={{ padding: "1.75rem", marginBottom: "2rem" }}>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "1rem", marginBottom: "1.25rem" }}>
-                    <div>
-                      <h3 style={{ fontSize: "1.2rem", fontWeight: "700", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                        📈 Growth Rate &amp; Daily Trajectory
-                      </h3>
-                      <p style={{ fontSize: "0.825rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
-                        Track daily user acquisition velocity, cumulative growth, DAU trend, and daily export volume.
-                      </p>
-                    </div>
-
-                    <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-                      {(
-                        [
-                          { id: "newUsers", label: "New Users / Day" },
-                          { id: "totalUsers", label: "Cumulative Users" },
-                          { id: "activeUsers", label: "Active Users / Day" },
-                          { id: "exports", label: "Exports / Day" },
-                        ] as const
-                      ).map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          onClick={() => setGrowthMetric(tab.id)}
-                          style={{
-                            padding: "0.35rem 0.75rem",
-                            borderRadius: "8px",
-                            fontSize: "0.78rem",
-                            fontWeight: "600",
-                            cursor: "pointer",
-                            border: growthMetric === tab.id ? `1px solid ${metricColor}` : "1px solid var(--border-subtle)",
-                            background: growthMetric === tab.id ? `${metricColor}22` : "transparent",
-                            color: growthMetric === tab.id ? metricColor : "var(--text-muted)",
-                          }}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-
-                      <div style={{ display: "flex", borderRadius: "8px", overflow: "hidden", border: "1px solid var(--border-subtle)", marginLeft: "0.25rem" }}>
-                        {([14, 30] as const).map((w) => (
-                          <button
-                            key={w}
-                            type="button"
-                            onClick={() => setGrowthWindow(w)}
-                            style={{
-                              padding: "0.35rem 0.65rem",
-                              fontSize: "0.75rem",
-                              fontWeight: "700",
-                              cursor: "pointer",
-                              border: "none",
-                              background: growthWindow === w ? "rgba(255, 102, 0, 0.2)" : "transparent",
-                              color: growthWindow === w ? "#ff6600" : "var(--text-muted)",
-                            }}
-                          >
-                            {w}D
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Growth KPI Strip */}
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "0.85rem", marginBottom: "1.25rem" }}>
-                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(16, 185, 129, 0.08)", border: "1px solid rgba(16, 185, 129, 0.22)" }}>
-                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>New Users Today</div>
-                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginTop: "0.2rem" }}>
-                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: "#10b981" }}>{gs.newToday}</span>
-                        <span style={{ fontSize: "0.75rem", fontWeight: "600", color: todayDelta >= 0 ? "#10b981" : "#f59e0b" }}>
-                          {todayDelta >= 0 ? `+${todayDelta}` : todayDelta} vs yest ({gs.newYesterday})
-                        </span>
-                      </div>
-                    </div>
-
-                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(59, 130, 246, 0.08)", border: "1px solid rgba(59, 130, 246, 0.22)" }}>
-                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>Avg Acquisition (7D)</div>
-                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.4rem", marginTop: "0.2rem" }}>
-                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: "#3b82f6" }}>{gs.avgNewPerDay.toFixed(1)}</span>
-                        <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>users / day ({gs.newLast7d} in 7d)</span>
-                      </div>
-                    </div>
-
-                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(255, 102, 0, 0.08)", border: "1px solid rgba(255, 102, 0, 0.22)" }}>
-                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>Week-over-Week Growth</div>
-                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginTop: "0.2rem" }}>
-                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: gs.wowGrowthPct >= 0 ? "#10b981" : "#ef4444" }}>
-                          {gs.wowGrowthPct >= 0 ? "+" : ""}{gs.wowGrowthPct.toFixed(1)}%
-                        </span>
-                        <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>vs prev 7d ({gs.newPrev7d})</span>
-                      </div>
-                    </div>
-
-                    <div style={{ padding: "0.85rem 1rem", borderRadius: "10px", background: "rgba(168, 85, 247, 0.08)", border: "1px solid rgba(168, 85, 247, 0.22)" }}>
-                      <div style={{ fontSize: "0.72rem", color: "var(--text-muted)", textTransform: "uppercase", fontWeight: "600" }}>Peak Acquisition Day</div>
-                      <div style={{ display: "flex", alignItems: "baseline", gap: "0.5rem", marginTop: "0.2rem" }}>
-                        <span style={{ fontSize: "1.5rem", fontWeight: "800", color: "#a855f7" }}>{gs.peakNewDay.count}</span>
-                        <span style={{ fontSize: "0.75rem", color: "var(--text-muted)" }}>on {gs.peakNewDay.label}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Interactive SVG Area/Line Chart */}
-                  <div style={{ position: "relative", width: "100%", background: adminTheme === "light" ? "rgba(0,0,0,0.03)" : "rgba(0,0,0,0.22)", borderRadius: "12px", padding: "0.75rem 0.5rem 0.25rem", border: "1px solid var(--border-subtle)" }}>
-                    {activeHover && (
-                      <div
-                        style={{
-                          position: "absolute",
-                          top: "10px",
-                          right: "14px",
-                          padding: "0.45rem 0.75rem",
-                          borderRadius: "8px",
-                          background: adminTheme === "light" ? "#ffffff" : "#18181b",
-                          border: `1px solid ${metricColor}`,
-                          fontSize: "0.78rem",
-                          zIndex: 5,
-                          boxShadow: "0 4px 12px rgba(0,0,0,0.25)",
-                        }}
-                      >
-                        <strong style={{ color: metricColor }}>{activeHover.item.label}</strong> ({activeHover.item.date}):{" "}
-                        <strong>{activeHover.item.newUsers}</strong> new • <strong>{activeHover.item.totalUsers}</strong> total •{" "}
-                        <strong>{activeHover.item.activeUsers}</strong> active • <strong>{activeHover.item.exports}</strong> exports
-                      </div>
-                    )}
-
-                    <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", height: "220px", display: "block", overflow: "visible" }}>
-                      <defs>
-                        <linearGradient id="growthAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor={metricColor} stopOpacity="0.38" />
-                          <stop offset="100%" stopColor={metricColor} stopOpacity="0.02" />
-                        </linearGradient>
-                      </defs>
-
-                      {/* Horizontal Gridlines & Y-Axis ticks */}
-                      {[0, 0.25, 0.5, 0.75, 1].map((t, i) => {
-                        const y = padT + plotH * (1 - t);
-                        const tickVal = Math.round(minVal + span * t);
-                        return (
-                          <g key={i}>
-                            <line
-                              x1={padL}
-                              y1={y}
-                              x2={svgW - padR}
-                              y2={y}
-                              stroke={adminTheme === "light" ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.08)"}
-                              strokeDasharray="3 3"
-                            />
-                            <text
-                              x={padL - 8}
-                              y={y + 4}
-                              textAnchor="end"
-                              fontSize="11"
-                              fill="currentColor"
-                              opacity={0.55}
-                            >
-                              {tickVal}
-                            </text>
-                          </g>
-                        );
-                      })}
-
-                      {/* Area & Line */}
-                      {areaPath && <path d={areaPath} fill="url(#growthAreaGrad)" />}
-                      {linePath && (
-                        <path
-                          d={linePath}
-                          fill="none"
-                          stroke={metricColor}
-                          strokeWidth="2.75"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      )}
-
-                      {/* Data Points & X-Axis Labels */}
-                      {points.map((p, idx) => {
-                        const showLabel =
-                          growthWindow === 14
-                            ? idx % 2 === 0 || idx === points.length - 1
-                            : idx % 5 === 0 || idx === points.length - 1;
-                        const isHovered = hoveredGrowthIdx === idx;
-                        return (
-                          <g
-                            key={p.item.date}
-                            onMouseEnter={() => setHoveredGrowthIdx(idx)}
-                            onMouseLeave={() => setHoveredGrowthIdx(null)}
-                            style={{ cursor: "pointer" }}
-                          >
-                            <circle cx={p.x} cy={p.y} r={12} fill="transparent" />
-                            <circle
-                              cx={p.x}
-                              cy={p.y}
-                              r={isHovered ? 5.5 : 3.2}
-                              fill={metricColor}
-                              stroke={adminTheme === "light" ? "#ffffff" : "#111827"}
-                              strokeWidth="1.5"
-                            />
-                            {showLabel && (
-                              <text
-                                x={p.x}
-                                y={svgH - 10}
-                                textAnchor="middle"
-                                fontSize="10.5"
-                                fill="currentColor"
-                                opacity={isHovered ? 0.95 : 0.6}
-                              >
-                                {p.item.label}
-                              </text>
-                            )}
-                          </g>
-                        );
-                      })}
-                    </svg>
-                  </div>
-                </div>
-              );
-            })()}
+            {/* Comprehensive Growth Rate, Velocity, Forecast & Weekday Analytics */}
+            <GrowthAnalyticsPanel
+              dailyGrowth={metrics.dailyGrowth}
+              growthSummary={metrics.growthSummary}
+              totalUsers={metrics.totalUsers}
+              adminTheme={adminTheme}
+            />
 
             {/* Countries, Top Source Domains & OS Breakdown Row */}
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(310px, 1fr))", gap: "1.5rem", marginBottom: "2rem" }}>

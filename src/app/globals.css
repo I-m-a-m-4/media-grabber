@@ -2586,15 +2586,21 @@ input:disabled + .slider {
   position: fixed;
   top: 50%;
   transform: translateY(-50%);
-  width: 215px;
+  width: 264px;
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 1rem;
   z-index: 30;
   max-height: calc(100vh - 2rem);
   overflow-y: auto;
   scrollbar-width: none;
-  padding: 0.25rem;
+  padding: 0.35rem;
+}
+
+@media (max-width: 1520px) {
+  .sponsor-rail {
+    width: 236px;
+  }
 }
 
 .sponsor-rail::-webkit-scrollbar {
@@ -2602,11 +2608,11 @@ input:disabled + .slider {
 }
 
 .sponsor-rail-left {
-  left: 1.25rem;
+  left: 1.4rem;
 }
 
 .sponsor-rail-right {
-  right: 1.25rem;
+  right: 1.4rem;
 }
 
 .sponsor-rail-card {
@@ -2615,18 +2621,99 @@ input:disabled + .slider {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   text-align: center;
-  padding: 1.05rem 0.95rem;
-  border-radius: 14px;
+  padding: 1.35rem 1.15rem;
+  min-height: 152px;
+  border-radius: 16px;
   text-decoration: none;
   color: var(--text-main);
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
   cursor: pointer;
 }
 
 .sponsor-rail-card:hover {
   transform: translateY(-3px) scale(1.015);
+}
+
+/* Large mode when a rail has 2 cards */
+.sponsor-rail-card-large {
+  min-height: 210px;
+  padding: 1.65rem 1.25rem;
+}
+
+.sponsor-rail-card-large .sponsor-rail-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  margin-bottom: 0.85rem;
+}
+
+.sponsor-rail-card-large .sponsor-rail-name {
+  font-size: 1.08rem;
+  margin-bottom: 0.35rem;
+}
+
+.sponsor-rail-card-large .sponsor-rail-tagline {
+  font-size: 0.82rem;
+  -webkit-line-clamp: 3;
+}
+
+/* Hero Spotlight mode when a rail has only 1 card — commands full prominence */
+.sponsor-rail-card-hero {
+  min-height: 310px;
+  padding: 2.15rem 1.4rem 1.75rem;
+  border-radius: 20px;
+}
+
+.sponsor-rail-card-hero .sponsor-rail-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 18px;
+  margin-bottom: 1.1rem;
+}
+
+.sponsor-rail-card-hero .sponsor-rail-name {
+  font-size: 1.24rem;
+  font-weight: 800;
+  margin-bottom: 0.5rem;
+}
+
+.sponsor-rail-card-hero .sponsor-rail-tagline {
+  font-size: 0.86rem;
+  line-height: 1.48;
+  -webkit-line-clamp: 4;
+}
+
+.sponsor-rail-card-hero .sponsor-rail-cta {
+  width: 100%;
+  justify-content: center;
+  padding: 0.62rem 1rem;
+  margin-top: 1.25rem;
+  font-size: 0.84rem;
+  background: rgba(var(--ad-rgb, 16, 185, 129), 0.28);
+  border-color: rgba(var(--ad-rgb, 16, 185, 129), 0.6);
+}
+
+.sponsor-rail-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+  padding: 0.34rem 0.78rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  background: rgba(var(--ad-rgb, 16, 185, 129), 0.16);
+  border: 1px solid rgba(var(--ad-rgb, 16, 185, 129), 0.42);
+  color: var(--text-main);
+  transition: transform 0.18s ease, background-color 0.18s ease;
+}
+
+.sponsor-rail-card:hover .sponsor-rail-cta {
+  background: rgba(var(--ad-rgb, 16, 185, 129), 0.34);
+  transform: translateX(2px);
 }
 
 .sponsor-rail-badge {
@@ -2861,13 +2948,13 @@ input:disabled + .slider {
 }
 
 .sponsor-rail-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 0.55rem;
+  margin-bottom: 0.65rem;
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -2879,21 +2966,26 @@ input:disabled + .slider {
 }
 
 .sponsor-rail-name {
-  font-size: 0.88rem;
+  font-size: 0.98rem;
   font-weight: 700;
   color: var(--text-main);
-  margin-bottom: 0.25rem;
+  margin-bottom: 0.3rem;
   line-height: 1.25;
 }
 
 .sponsor-rail-tagline {
-  font-size: 0.73rem;
-  line-height: 1.38;
+  font-size: 0.8rem;
+  line-height: 1.42;
   color: var(--text-muted);
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.sponsor-mobile-single {
+  max-width: 420px;
+  margin: 0 auto;
 }
 
 .sponsor-rail-advertise {

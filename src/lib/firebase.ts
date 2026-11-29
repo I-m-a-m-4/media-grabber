@@ -549,10 +549,27 @@ export interface HourlyTrafficItem {
 export interface DailyGrowthItem {
   date: string;
   label: string;
+  dayOfWeek: number; // 0=Sun..6=Sat
   newUsers: number;
+  newDesktop: number;
+  newWeb: number;
   totalUsers: number;
+  totalDesktop: number;
+  totalWeb: number;
   activeUsers: number;
+  activeDesktop: number;
+  activeWeb: number;
+  returningActive: number;
   exports: number;
+  exportsDesktop: number;
+  exportsWeb: number;
+  rolling7dAvg: number;
+}
+
+export interface DayOfWeekStat {
+  day: string;
+  avgNew: number;
+  totalNew: number;
 }
 
 export interface GrowthSummary {
@@ -561,7 +578,13 @@ export interface GrowthSummary {
   newLast7d: number;
   newPrev7d: number;
   wowGrowthPct: number;
+  newLast30d: number;
+  newPrev30d: number;
+  momGrowthPct: number;
   avgNewPerDay: number;
+  projected30dUsers: number;
+  nextMilestone: { target: number; etaDays: number | null; pct: number };
+  dayOfWeekStats: DayOfWeekStat[];
   peakNewDay: { date: string; label: string; count: number };
 }
 
@@ -607,7 +630,13 @@ export async function fetchAdminMetrics() {
       newLast7d: 0,
       newPrev7d: 0,
       wowGrowthPct: 0,
+      newLast30d: 0,
+      newPrev30d: 0,
+      momGrowthPct: 0,
       avgNewPerDay: 0,
+      projected30dUsers: 0,
+      nextMilestone: { target: 100, etaDays: null, pct: 0 },
+      dayOfWeekStats: [],
       peakNewDay: { date: "", label: "N/A", count: 0 },
     } as GrowthSummary,
     countries: [] as CountryStat[],
@@ -797,18 +826,53 @@ export async function fetchAdminMetrics() {
       }
     };
 
-    // Build 30-day daily growth series (newUsers, activeUsers, exports, cumulative totalUsers)
-    const DAYS_WINDOW = 30;
-    const dayMap = new Map<string, { newUsers: number; activeUsers: number; exports: number }>();
+    // Build daily growth series (90D+ up to earliest user, capped at 180 days) with Desktop/Web splits
+    let earliestUserMs = nowMs - 89 * dayMs;
+    users.forEach((u) => {
+      const fKey = toDateKey(u.firstSeenAt);
+      if (fKey) {
+        const ms = Date.parse(fKey + "T00:00:00Z");
+        if (!Number.isNaN(ms) && ms < earliestUserMs) earliestUserMs = ms;
+      }
+    });
+    const spanDays = Math.min(180, Math.max(90, Math.ceil((nowMs - earliestUserMs) / dayMs) + 1));
+
+    type DayBucket = {
+      newUsers: number;
+      newDesktop: number;
+      newWeb: number;
+      activeUsers: number;
+      activeDesktop: number;
+      activeWeb: number;
+      returningActive: number;
+      exports: number;
+      exportsDesktop: number;
+      exportsWeb: number;
+    };
+
+    const dayMap = new Map<string, DayBucket>();
     const dayKeys: string[] = [];
-    for (let i = DAYS_WINDOW - 1; i >= 0; i--) {
+    for (let i = spanDays - 1; i >= 0; i--) {
       const d = new Date(nowMs - i * dayMs);
       const key = d.toISOString().slice(0, 10);
       dayKeys.push(key);
-      dayMap.set(key, { newUsers: 0, activeUsers: 0, exports: 0 });
+      dayMap.set(key, {
+        newUsers: 0,
+        newDesktop: 0,
+        newWeb: 0,
+        activeUsers: 0,
+        activeDesktop: 0,
+        activeWeb: 0,
+        returningActive: 0,
+        exports: 0,
+        exportsDesktop: 0,
+        exportsWeb: 0,
+      });
     }
     const windowStartKey = dayKeys[0];
     let usersBeforeWindow = 0;
+    let desktopBeforeWindow = 0;
+    let webBeforeWindow = 0;
 
     // Country & OS tallies
     const countryMap = new Map<string, { country: string; flag: string; count: number }>();
@@ -816,15 +880,25 @@ export async function fetchAdminMetrics() {
     const osMap = new Map<string, number>();
 
     users.forEach((u) => {
+      const isDesktop =
+        u.platform === "Tauri Desktop" ||
+        (u.userAgent && String(u.userAgent).toLowerCase().includes("tauri"));
       const firstKey = toDateKey(u.firstSeenAt);
       if (firstKey) {
         if (firstKey < windowStartKey) {
           usersBeforeWindow++;
+          if (isDesktop) desktopBeforeWindow++;
+          else webBeforeWindow++;
         } else if (dayMap.has(firstKey)) {
-          dayMap.get(firstKey)!.newUsers++;
+          const b = dayMap.get(firstKey)!;
+          b.newUsers++;
+          if (isDesktop) b.newDesktop++;
+          else b.newWeb++;
         }
       } else {
         usersBeforeWindow++;
+        if (isDesktop) desktopBeforeWindow++;
+        else webBeforeWindow++;
       }
 
       const activeSet = new Set<string>(Array.isArray(u.activeDates) ? u.activeDates : []);
@@ -833,7 +907,13 @@ export async function fetchAdminMetrics() {
       if (firstKey) activeSet.add(firstKey);
       activeSet.forEach((dk) => {
         if (dayMap.has(dk)) {
-          dayMap.get(dk)!.activeUsers++;
+          const b = dayMap.get(dk)!;
+          b.activeUsers++;
+          if (isDesktop) b.activeDesktop++;
+          else b.activeWeb++;
+          if (firstKey && dk > firstKey) {
+            b.returningActive++;
+          }
         }
       });
 
@@ -861,8 +941,12 @@ export async function fetchAdminMetrics() {
     const domainMap = new Map<string, { domain: string; count: number; videos: number; images: number; audio: number; zips: number }>();
     recentDownloads.forEach((d) => {
       const dlKey = toDateKey(d.createdAt);
+      const isDeskDl = d.platform === "Tauri Desktop";
       if (dlKey && dayMap.has(dlKey)) {
-        dayMap.get(dlKey)!.exports++;
+        const b = dayMap.get(dlKey)!;
+        b.exports++;
+        if (isDeskDl) b.exportsDesktop++;
+        else b.exportsWeb++;
       }
       const rawDom = (d.domain || "web").toLowerCase().replace(/^www\./, "").trim() || "web";
       const entry = domainMap.get(rawDom) || { domain: rawDom, count: 0, videos: 0, images: 0, audio: 0, zips: 0 };
@@ -875,19 +959,47 @@ export async function fetchAdminMetrics() {
     });
 
     let runningTotal = usersBeforeWindow;
-    const dailyGrowth: DailyGrowthItem[] = dayKeys.map((key) => {
+    let runningDesktop = desktopBeforeWindow;
+    let runningWeb = webBeforeWindow;
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const dailyRaw = dayKeys.map((key) => {
       const bucket = dayMap.get(key)!;
       runningTotal += bucket.newUsers;
-      const [, mm, dd] = key.split("-");
-      const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      runningDesktop += bucket.newDesktop;
+      runningWeb += bucket.newWeb;
+      const [yy, mm, dd] = key.split("-");
       const label = `${monthNames[Math.max(0, Number(mm) - 1)]} ${Number(dd)}`;
+      const dayOfWeek = new Date(Date.UTC(Number(yy), Number(mm) - 1, Number(dd))).getUTCDay();
       return {
         date: key,
         label,
+        dayOfWeek,
         newUsers: bucket.newUsers,
+        newDesktop: bucket.newDesktop,
+        newWeb: bucket.newWeb,
         totalUsers: runningTotal,
+        totalDesktop: runningDesktop,
+        totalWeb: runningWeb,
         activeUsers: bucket.activeUsers,
+        activeDesktop: bucket.activeDesktop,
+        activeWeb: bucket.activeWeb,
+        returningActive: bucket.returningActive,
         exports: bucket.exports,
+        exportsDesktop: bucket.exportsDesktop,
+        exportsWeb: bucket.exportsWeb,
+        rolling7dAvg: 0,
+      };
+    });
+
+    // Compute 7-day rolling average for smooth trendline
+    const dailyGrowth: DailyGrowthItem[] = dailyRaw.map((item, idx) => {
+      const start = Math.max(0, idx - 6);
+      let sum = 0;
+      for (let j = start; j <= idx; j++) sum += dailyRaw[j].newUsers;
+      const count = idx - start + 1;
+      return {
+        ...item,
+        rolling7dAvg: Math.round((sum / count) * 10) / 10,
       };
     });
 
@@ -897,7 +1009,38 @@ export async function fetchAdminMetrics() {
     const newPrev7d = dailyGrowth.slice(-14, -7).reduce((s, d) => s + d.newUsers, 0);
     const wowGrowthPct =
       newPrev7d > 0 ? ((newLast7d - newPrev7d) / newPrev7d) * 100 : newLast7d > 0 ? 100 : 0;
+    const newLast30d = dailyGrowth.slice(-30).reduce((s, d) => s + d.newUsers, 0);
+    const newPrev30d = dailyGrowth.slice(-60, -30).reduce((s, d) => s + d.newUsers, 0);
+    const momGrowthPct =
+      newPrev30d > 0 ? ((newLast30d - newPrev30d) / newPrev30d) * 100 : newLast30d > 0 ? 100 : 0;
     const avgNewPerDay = newLast7d / 7;
+    const projected30dUsers = Math.round(totalUsers + avgNewPerDay * 30);
+
+    // Next milestone calculation (500, 1000, 2500, 5000, 10000, ...)
+    const milestones = [100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000];
+    const nextTarget = milestones.find((m) => m > totalUsers) || Math.ceil((totalUsers + 1) / 100000) * 100000;
+    const remainingToMilestone = Math.max(0, nextTarget - totalUsers);
+    const etaDays = avgNewPerDay > 0.1 ? Math.ceil(remainingToMilestone / avgNewPerDay) : null;
+    const nextMilestone = {
+      target: nextTarget,
+      etaDays,
+      pct: Math.min(100, Math.round((totalUsers / nextTarget) * 1000) / 10),
+    };
+
+    // Day-of-week average acquisition (last 30 days)
+    const dowNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const dowSums = [0, 0, 0, 0, 0, 0, 0];
+    const dowCounts = [0, 0, 0, 0, 0, 0, 0];
+    dailyGrowth.slice(-30).forEach((d) => {
+      dowSums[d.dayOfWeek] += d.newUsers;
+      dowCounts[d.dayOfWeek] += 1;
+    });
+    const dayOfWeekStats: DayOfWeekStat[] = dowNames.map((day, i) => ({
+      day,
+      totalNew: dowSums[i],
+      avgNew: dowCounts[i] > 0 ? Math.round((dowSums[i] / dowCounts[i]) * 10) / 10 : 0,
+    }));
+
     const peakDayItem = dailyGrowth.reduce(
       (best, cur) => (cur.newUsers > best.newUsers ? cur : best),
       dailyGrowth[0] || { date: "", label: "N/A", newUsers: 0 }
@@ -942,7 +1085,13 @@ export async function fetchAdminMetrics() {
         newLast7d,
         newPrev7d,
         wowGrowthPct,
+        newLast30d,
+        newPrev30d,
+        momGrowthPct,
         avgNewPerDay,
+        projected30dUsers,
+        nextMilestone,
+        dayOfWeekStats,
         peakNewDay: {
           date: peakDayItem.date,
           label: peakDayItem.label,
