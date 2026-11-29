@@ -1463,7 +1463,7 @@ export async function recordAdClick(
       platform,
       hoverMs,
       viewMs,
-      country: geo.country || undefined,
+      ...(geo.country ? { country: geo.country } : {}),
       ts: now,
     };
     await setDoc(
@@ -1589,17 +1589,19 @@ export async function submitFeatureRequest(input: {
   const now = Date.now();
   const geo = resolveClientGeo();
   const platform =
-    typeof window !== "undefined" && (window as any).__TAURI__
+    typeof window !== "undefined" &&
+    ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)
       ? "Tauri Desktop"
       : "Web Browser";
+  const cleanContact = input.contact?.trim().slice(0, 120) || "";
 
   const item: FeatureRequestItem = {
     id: `fr_${now}_${Math.random().toString(36).slice(2, 6)}`,
     title: input.title.trim().slice(0, 120),
     details: input.details.trim().slice(0, 1200),
-    contact: input.contact?.trim().slice(0, 120) || undefined,
+    ...(cleanContact ? { contact: cleanContact } : {}),
     platform,
-    country: geo.country || undefined,
+    ...(geo.country ? { country: geo.country } : {}),
     ts: now,
   };
 
