@@ -5,6 +5,11 @@ import Link from "next/link";
 import {
   fetchAdminMetrics,
   fetchAdminSponsorAds,
+  fetchAppReleaseConfig,
+  fetchFeatureRequests,
+  AppReleaseConfig,
+  DEFAULT_APP_RELEASE_CONFIG,
+  FeatureRequestItem,
   signInWithGoogle,
   UserProfile,
   PaymentRecord,
@@ -20,6 +25,7 @@ import {
 } from "../../lib/firebase";
 import AdminSponsorManager from "../../components/AdminSponsorManager";
 import GrowthAnalyticsPanel from "../../components/GrowthAnalyticsPanel";
+import AdminReleaseManager from "../../components/AdminReleaseManager";
 
 // SVG Icons
 const UserIcon = () => (
@@ -234,9 +240,11 @@ export default function AdminPage() {
   const [authError, setAuthError] = useState("");
   const [loadError, setLoadError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<"overview" | "realtime" | "retention" | "downloads" | "users" | "payments" | "ads">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "realtime" | "retention" | "downloads" | "users" | "payments" | "ads" | "updates">("overview");
   const [sponsorAds, setSponsorAds] = useState<SponsorAdWithStats[]>([]);
   const [adClicks, setAdClicks] = useState<AdClickEvent[]>([]);
+  const [releaseConfig, setReleaseConfig] = useState<AppReleaseConfig>(DEFAULT_APP_RELEASE_CONFIG);
+  const [featureRequests, setFeatureRequests] = useState<FeatureRequestItem[]>([]);
 
   // Admin Theme Switcher (Dark / Light)
   const [adminTheme, setAdminTheme] = useState<"dark" | "light">("dark");
@@ -359,9 +367,11 @@ export default function AdminPage() {
     if (!silent) setLoading(true);
     setLoadError("");
     try {
-      const [data, adsData] = await Promise.all([
+      const [data, adsData, relCfg, frList] = await Promise.all([
         fetchAdminMetrics(),
         fetchAdminSponsorAds().catch(() => ({ ads: [], recentClicks: [], totalSpots: 10 })),
+        fetchAppReleaseConfig().catch(() => DEFAULT_APP_RELEASE_CONFIG),
+        fetchFeatureRequests().catch(() => [] as FeatureRequestItem[]),
       ]);
       if ((data as any).error) {
         setLoadError((data as any).error);
@@ -369,6 +379,8 @@ export default function AdminPage() {
       setMetrics(data as any);
       setSponsorAds(adsData.ads);
       setAdClicks(adsData.recentClicks);
+      setReleaseConfig(relCfg);
+      setFeatureRequests(frList);
       setLastRefreshedAt(new Date().toLocaleTimeString());
     } catch (err: any) {
       console.error("Failed to load metrics:", err);
@@ -783,7 +795,31 @@ export default function AdminPage() {
           >
             📣 Ads &amp; Sponsors ({sponsorAds.filter((a) => a.active).length} live • {sponsorAds.reduce((s, a) => s + a.stats.clicks, 0)} clicks)
           </button>
+          <button
+            className={`tab-btn ${activeTab === "updates" ? "active" : ""}`}
+            onClick={() => setActiveTab("updates")}
+            style={{
+              padding: "0.55rem 1.15rem",
+              borderRadius: "10px",
+              fontSize: "0.9rem",
+              cursor: "pointer",
+              background: activeTab === "updates" ? "rgba(59, 130, 246, 0.18)" : undefined,
+              borderColor: activeTab === "updates" ? "#3b82f6" : undefined,
+              color: activeTab === "updates" ? "#3b82f6" : undefined,
+            }}
+          >
+            🚀 App Updates &amp; Requests ({featureRequests.length}) {releaseConfig.forceUpdateEnabled ? `• Gate ≥ v${releaseConfig.minRequiredVersion}` : ""}
+          </button>
         </div>
+
+        {/* App Updates & Mandatory Gate Manager Tab */}
+        {activeTab === "updates" && (
+          <AdminReleaseManager
+            initialConfig={releaseConfig}
+            featureRequests={featureRequests}
+            onReload={() => loadMetrics(true)}
+          />
+        )}
 
         {/* Ads & Sponsors Manager Tab */}
         {activeTab === "ads" && (

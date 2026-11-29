@@ -4,6 +4,9 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
+      - 'app-v*'
   workflow_dispatch:
 
 permissions:
@@ -132,16 +135,27 @@ jobs:
         run: npm run build:tauri
 
       - name: Build Tauri Desktop (MSI, EXE, DMG, APP, DEB, AppImage)
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v0.6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: app-v__VERSION__
           releaseName: 'Media Grabber v__VERSION__'
-          releaseBody: 'Downloadable Desktop & Mobile Release Artifacts (.msi, .exe, .dmg, .apk, .aab, .deb)'
+          releaseBody: 'Downloadable Desktop & Mobile Release Artifacts (.msi, .exe, .dmg, .msix, .deb)'
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Generate and Upload Updater latest.json
+        if: matrix.platform == 'windows-latest' || matrix.platform == 'macos-latest'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PKG_VER=$(node -e "console.log(require('./package.json').version)")
+          RELEASE_TAG_NAME="app-v${PKG_VER}" node scripts/generate-latest-json.mjs
 
       - name: Build and Package MSIX for Microsoft Store
         if: matrix.platform == 'windows-latest'

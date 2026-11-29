@@ -10,6 +10,12 @@ import JSZip from "jszip";
 import { useFlutterwave, closePaymentModal } from "flutterwave-react-v3";
 import { initAnonymousUser, recordPaymentTransaction, recordDownloadActivity, recordHeartbeat, recordSupportClick, auth } from "../lib/firebase";
 import SponsorRails from "../components/SponsorRails";
+import {
+  APP_VERSION,
+  requestManualUpdateCheck,
+  requestUpdateRestart,
+  useUpdateStatus,
+} from "../lib/update-status";
 
 interface SecurityReport {
   is_safe: boolean;
@@ -536,6 +542,9 @@ function isTauriApp(): boolean {
 }
 
 export default function App() {
+  const updateStatus = useUpdateStatus();
+  const [checkingUpdateManual, setCheckingUpdateManual] = useState(false);
+  const [manualUpdateNote, setManualUpdateNote] = useState("");
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [logoStyle, setLogoStyle] = useState<LogoVariant>("ring");
   const [legalModal, setLegalModal] = useState<"privacy" | "terms" | null>(null);
@@ -1165,6 +1174,37 @@ export default function App() {
             <h1 className="title">Universal Media Grabber</h1>
           </div>
           <div className="top-actions-group">
+            {updateStatus.phase !== "idle" && (
+              <div className="update-status-pill" title="Desktop App Update Status">
+                {updateStatus.phase === "downloading" ? (
+                  <>
+                    <span className="update-spin-dot" />
+                    <span className="update-pill-text">
+                      v{updateStatus.version} · {updateStatus.progress}%
+                    </span>
+                    <div className="update-pill-bar">
+                      <div
+                        className="update-pill-bar-fill"
+                        style={{ width: `${updateStatus.progress}%` }}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <span className="update-ready-dot" />
+                    <span className="update-pill-text">v{updateStatus.version} ready</span>
+                    <button
+                      type="button"
+                      onClick={() => requestUpdateRestart()}
+                      disabled={updateStatus.restarting}
+                      className="update-restart-btn"
+                    >
+                      {updateStatus.restarting ? "Restarting…" : "Restart"}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
             <button
               className="support-btn"
               onClick={() => {
@@ -1302,6 +1342,32 @@ export default function App() {
                       </div>
                     </div>
                     <p className="help-text">Choose your favorite modern SVG logo style.</p>
+                  </div>
+
+                  <div className="form-group" style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px solid var(--border-subtle)" }}>
+                    <label>App Version &amp; Updates (v{APP_VERSION})</label>
+                    <div style={{ display: "flex", gap: "0.75rem", alignItems: "center", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        disabled={checkingUpdateManual}
+                        onClick={async () => {
+                          setCheckingUpdateManual(true);
+                          setManualUpdateNote("");
+                          const res = await requestManualUpdateCheck();
+                          setManualUpdateNote(res.message);
+                          setCheckingUpdateManual(false);
+                        }}
+                        style={{ padding: "0.45rem 0.9rem", fontSize: "0.82rem" }}
+                      >
+                        {checkingUpdateManual ? "Checking..." : "Check for Updates"}
+                      </button>
+                      {manualUpdateNote && (
+                        <span style={{ fontSize: "0.8rem", color: "var(--text-muted)" }}>
+                          {manualUpdateNote}
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}

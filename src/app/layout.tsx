@@ -1,5 +1,6 @@
 import "./globals.css";
 import type { Metadata, Viewport } from "next";
+import { TauriUpdater } from "../components/TauriUpdater";
 
 export const viewport: Viewport = {
   themeColor: "#ff6600",
@@ -122,7 +123,10 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
       </head>
-      <body>{children}</body>
+      <body>
+        <TauriUpdater />
+        {children}
+      </body>
     </html>
   );
 }

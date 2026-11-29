@@ -1479,3 +1479,155 @@ export async function recordAdClick(
 
 export { EMPTY_AD_STATS };
 
+// ============================================================================
+// APP RELEASE & MANDATORY UPDATE GATE CONFIG (Admin Controlled)
+// Stored under `analytics/app_release_config` for instant Firestore compatibility.
+// ============================================================================
+
+export interface AppReleaseConfig {
+  minRequiredVersion: string;
+  latestVersion: string;
+  forceUpdateEnabled: boolean;
+  title: string;
+  message: string;
+  storeUrl: string;
+  storeDeepLink: string;
+  directReleaseUrl: string;
+  applyOnWebToo: boolean;
+  updatedAtMs?: number;
+}
+
+export const DEFAULT_APP_RELEASE_CONFIG: AppReleaseConfig = {
+  minRequiredVersion: "0.3.1",
+  latestVersion: "0.3.1",
+  forceUpdateEnabled: false,
+  title: "Required Update Available",
+  message:
+    "A new version of Universal Media Grabber with critical platform fixes and faster downloads is ready on the Microsoft Store. Please update to continue.",
+  storeUrl: "https://apps.microsoft.com/detail/9P7X3BD8387Q",
+  storeDeepLink: "ms-windows-store://pdp/?ProductId=9P7X3BD8387Q",
+  directReleaseUrl: "https://github.com/I-m-a-m-4/media-grabber/releases/latest",
+  applyOnWebToo: false,
+};
+
+/**
+ * Fetch the remote mandatory update / release configuration.
+ */
+export async function fetchAppReleaseConfig(): Promise<AppReleaseConfig> {
+  if (!db) return DEFAULT_APP_RELEASE_CONFIG;
+  try {
+    const snap = await getDoc(doc(db, "analytics", "app_release_config"));
+    if (!snap.exists()) return DEFAULT_APP_RELEASE_CONFIG;
+    const d = snap.data() || {};
+    return {
+      minRequiredVersion: String(d.minRequiredVersion || DEFAULT_APP_RELEASE_CONFIG.minRequiredVersion),
+      latestVersion: String(d.latestVersion || DEFAULT_APP_RELEASE_CONFIG.latestVersion),
+      forceUpdateEnabled: Boolean(d.forceUpdateEnabled),
+      title: String(d.title || DEFAULT_APP_RELEASE_CONFIG.title),
+      message: String(d.message || DEFAULT_APP_RELEASE_CONFIG.message),
+      storeUrl: String(d.storeUrl || DEFAULT_APP_RELEASE_CONFIG.storeUrl),
+      storeDeepLink: String(d.storeDeepLink || DEFAULT_APP_RELEASE_CONFIG.storeDeepLink),
+      directReleaseUrl: String(d.directReleaseUrl || DEFAULT_APP_RELEASE_CONFIG.directReleaseUrl),
+      applyOnWebToo: Boolean(d.applyOnWebToo),
+      updatedAtMs: Number(d.updatedAtMs) || undefined,
+    };
+  } catch {
+    return DEFAULT_APP_RELEASE_CONFIG;
+  }
+}
+
+/**
+ * Save remote mandatory update / release configuration from Admin Dashboard.
+ */
+export async function saveAppReleaseConfig(
+  cfg: Omit<AppReleaseConfig, "updatedAtMs">
+): Promise<AppReleaseConfig> {
+  if (!db) throw new Error("Firestore not initialized");
+  const clean: AppReleaseConfig = {
+    minRequiredVersion: cfg.minRequiredVersion.trim().replace(/^app-v|^v/i, "") || "0.3.1",
+    latestVersion: cfg.latestVersion.trim().replace(/^app-v|^v/i, "") || "0.3.1",
+    forceUpdateEnabled: Boolean(cfg.forceUpdateEnabled),
+    title: cfg.title.trim() || DEFAULT_APP_RELEASE_CONFIG.title,
+    message: cfg.message.trim() || DEFAULT_APP_RELEASE_CONFIG.message,
+    storeUrl: cfg.storeUrl.trim() || DEFAULT_APP_RELEASE_CONFIG.storeUrl,
+    storeDeepLink: cfg.storeDeepLink.trim() || DEFAULT_APP_RELEASE_CONFIG.storeDeepLink,
+    directReleaseUrl: cfg.directReleaseUrl.trim() || DEFAULT_APP_RELEASE_CONFIG.directReleaseUrl,
+    applyOnWebToo: Boolean(cfg.applyOnWebToo),
+    updatedAtMs: Date.now(),
+  };
+
+  await setDoc(
+    doc(db, "analytics", "app_release_config"),
+    {
+      ...clean,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  return clean;
+}
+
+export interface FeatureRequestItem {
+  id: string;
+  title: string;
+  details: string;
+  contact?: string;
+  platform: string;
+  country?: string;
+  ts: number;
+}
+
+/**
+ * Submit a user feature request directly to Firestore (`analytics/feature_requests`).
+ */
+export async function submitFeatureRequest(input: {
+  title: string;
+  details: string;
+  contact?: string;
+}): Promise<FeatureRequestItem> {
+  if (!db) throw new Error("Firestore not initialized");
+  const now = Date.now();
+  const geo = resolveClientGeo();
+  const platform =
+    typeof window !== "undefined" && (window as any).__TAURI__
+      ? "Tauri Desktop"
+      : "Web Browser";
+
+  const item: FeatureRequestItem = {
+    id: `fr_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    title: input.title.trim().slice(0, 120),
+    details: input.details.trim().slice(0, 1200),
+    contact: input.contact?.trim().slice(0, 120) || undefined,
+    platform,
+    country: geo.country || undefined,
+    ts: now,
+  };
+
+  await setDoc(
+    doc(db, "analytics", "feature_requests"),
+    {
+      items: arrayUnion(item),
+      lastUpdated: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  return item;
+}
+
+/**
+ * Fetch submitted feature requests for Admin Dashboard.
+ */
+export async function fetchFeatureRequests(): Promise<FeatureRequestItem[]> {
+  if (!db) return [];
+  try {
+    const snap = await getDoc(doc(db, "analytics", "feature_requests"));
+    if (!snap.exists()) return [];
+    const items = snap.data()?.items;
+    if (!Array.isArray(items)) return [];
+    return [...(items as FeatureRequestItem[])].sort((a, b) => (b.ts || 0) - (a.ts || 0));
+  } catch {
+    return [];
+  }
+}
+
+

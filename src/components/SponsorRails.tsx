@@ -7,6 +7,7 @@ import {
   recordAdImpression,
   recordAdEngagement,
   recordAdClick,
+  submitFeatureRequest,
 } from "../lib/firebase";
 
 function hexToRgb(hex: string): { r: number; g: number; b: number } {
@@ -227,6 +228,13 @@ function SponsorCard({
 
 export default function SponsorRails({ theme }: { theme: "dark" | "light" }) {
   const [ads, setAds] = useState<SponsorAd[]>([]);
+  const [showFeatureModal, setShowFeatureModal] = useState(false);
+  const [frTitle, setFrTitle] = useState("");
+  const [frDetails, setFrDetails] = useState("");
+  const [frContact, setFrContact] = useState("");
+  const [frSubmitting, setFrSubmitting] = useState(false);
+  const [frDone, setFrDone] = useState(false);
+  const [frError, setFrError] = useState("");
 
   useEffect(() => {
     let mounted = true;
@@ -238,17 +246,41 @@ export default function SponsorRails({ theme }: { theme: "dark" | "light" }) {
     };
   }, []);
 
+  async function handleSubmitFeature(e: React.FormEvent) {
+    e.preventDefault();
+    if (!frTitle.trim()) return;
+    setFrSubmitting(true);
+    setFrError("");
+    try {
+      await submitFeatureRequest({
+        title: frTitle,
+        details: frDetails,
+        contact: frContact,
+      });
+      setFrDone(true);
+      setFrTitle("");
+      setFrDetails("");
+      setFrContact("");
+    } catch (err: any) {
+      setFrError(err?.message || "Could not submit right now. Try emailing directly below.");
+    } finally {
+      setFrSubmitting(false);
+    }
+  }
+
   const leftAds = ads.filter((a) => a.side === "left").slice(0, 5);
   const rightAds = ads.filter((a) => a.side === "right").slice(0, 5);
-  const totalSpots = 10;
-  const spotsLeft = Math.max(0, totalSpots - ads.length);
-
-  if (ads.length === 0) return null;
 
   const leftSizeMode: "hero" | "large" | "standard" =
     leftAds.length === 1 ? "hero" : leftAds.length === 2 ? "large" : "standard";
   const rightSizeMode: "hero" | "large" | "standard" =
     rightAds.length === 1 ? "hero" : rightAds.length === 2 ? "large" : "standard";
+
+  const openFeatureModal = () => {
+    setFrDone(false);
+    setFrError("");
+    setShowFeatureModal(true);
+  };
 
   return (
     <>
@@ -261,41 +293,171 @@ export default function SponsorRails({ theme }: { theme: "dark" | "light" }) {
         </aside>
       )}
 
-      {/* Wide-screen Fixed Right Rail (TrustMRR-style, auto-scales for prominence) */}
-      {(rightAds.length > 0 || spotsLeft > 0) && (
-        <aside className="sponsor-rail sponsor-rail-right" aria-label="Sponsored Apps">
-          {rightAds.map((ad) => (
-            <SponsorCard key={ad.id} ad={ad} theme={theme} sizeMode={rightSizeMode} />
-          ))}
-          {spotsLeft > 0 && (
-            <a
-              href="mailto:belloimam431@gmail.com?subject=Promote%20App%20on%20Media%20Grabber"
-              className="sponsor-rail-advertise"
-            >
-              <span style={{ fontSize: "1.05rem" }}>📣</span>
-              <span className="sponsor-rail-adv-title">Advertise Here</span>
-              <span className="sponsor-rail-adv-sub">
-                {spotsLeft}/{totalSpots} spots left
-              </span>
-            </a>
-          )}
-        </aside>
-      )}
+      {/* Wide-screen Fixed Right Rail (Always includes Request a New Feature button) */}
+      <aside className="sponsor-rail sponsor-rail-right" aria-label="Featured Apps & Feature Requests">
+        {rightAds.map((ad) => (
+          <SponsorCard key={ad.id} ad={ad} theme={theme} sizeMode={rightSizeMode} />
+        ))}
+        <button
+          type="button"
+          onClick={openFeatureModal}
+          className="sponsor-rail-advertise"
+          style={{ width: "100%", fontFamily: "inherit", cursor: "pointer" }}
+        >
+          <span style={{ fontSize: "1.15rem" }}>💡</span>
+          <span className="sponsor-rail-adv-title">Request a New Feature</span>
+          <span className="sponsor-rail-adv-sub">
+            Tell us what site or tool to add next
+          </span>
+        </button>
+      </aside>
 
       {/* Compact Horizontal Strip for smaller screens (< 1340px) */}
       <section className="sponsor-mobile-strip" aria-label="Featured Apps">
-        <div className="sponsor-mobile-label">Featured Apps &amp; Sponsors</div>
-        <div className={`sponsor-mobile-grid ${ads.length === 1 ? "sponsor-mobile-single" : ""}`}>
-          {ads.slice(0, 6).map((ad) => (
-            <SponsorCard
-              key={`m_${ad.id}`}
-              ad={ad}
-              theme={theme}
-              sizeMode={ads.length === 1 ? "large" : "standard"}
-            />
-          ))}
+        {ads.length > 0 && (
+          <>
+            <div className="sponsor-mobile-label">Featured Apps &amp; Sponsors</div>
+            <div className={`sponsor-mobile-grid ${ads.length === 1 ? "sponsor-mobile-single" : ""}`}>
+              {ads.slice(0, 6).map((ad) => (
+                <SponsorCard
+                  key={`m_${ad.id}`}
+                  ad={ad}
+                  theme={theme}
+                  sizeMode={ads.length === 1 ? "large" : "standard"}
+                />
+              ))}
+            </div>
+          </>
+        )}
+        <div style={{ display: "flex", justifyContent: "center", marginTop: ads.length > 0 ? "0.85rem" : "0" }}>
+          <button
+            type="button"
+            onClick={openFeatureModal}
+            className="sponsor-rail-advertise"
+            style={{ padding: "0.75rem 1.25rem", width: "100%", maxWidth: "360px", fontFamily: "inherit", cursor: "pointer" }}
+          >
+            <span style={{ fontSize: "1.05rem" }}>💡</span>
+            <span className="sponsor-rail-adv-title">Request a New Feature</span>
+            <span className="sponsor-rail-adv-sub">Suggest a platform, format, or idea</span>
+          </button>
         </div>
       </section>
+
+      {/* Feature Request Modal */}
+      {showFeatureModal && (
+        <div
+          className="modal-overlay fade-in"
+          onClick={() => setShowFeatureModal(false)}
+          style={{ zIndex: 9500 }}
+        >
+          <div
+            className="modal-card card slide-down"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: "480px" }}
+          >
+            <div className="modal-header">
+              <h2>💡 Request a New Feature</h2>
+              <button
+                type="button"
+                className="icon-btn close-modal-btn"
+                onClick={() => setShowFeatureModal(false)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="modal-body">
+              {frDone ? (
+                <div style={{ textAlign: "center", padding: "1.25rem 0.5rem" }}>
+                  <div style={{ fontSize: "2.4rem", marginBottom: "0.5rem" }}>🎉</div>
+                  <h3 style={{ margin: "0 0 0.4rem" }}>Feature Request Received!</h3>
+                  <p style={{ color: "var(--text-muted)", fontSize: "0.88rem", marginBottom: "1rem" }}>
+                    Thanks for helping shape Universal Media Grabber. We review every request directly!
+                  </p>
+                  <button
+                    type="button"
+                    className="primary-btn sm-btn"
+                    onClick={() => setShowFeatureModal(false)}
+                  >
+                    Back to Grabber
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleSubmitFeature} style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", color: "var(--text-muted)", marginBottom: "0.3rem" }}>
+                      Feature / Platform Idea *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={120}
+                      placeholder="e.g. Support Spotify playlists / 4K MKV downloads"
+                      value={frTitle}
+                      onChange={(e) => setFrTitle(e.target.value)}
+                      className="url-input"
+                      style={{ width: "100%", padding: "0.65rem 0.85rem", fontSize: "0.88rem" }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", color: "var(--text-muted)", marginBottom: "0.3rem" }}>
+                      Details or Example Link (Optional)
+                    </label>
+                    <textarea
+                      rows={3}
+                      maxLength={1200}
+                      placeholder="Tell us how you'd like it to work or paste an example URL..."
+                      value={frDetails}
+                      onChange={(e) => setFrDetails(e.target.value)}
+                      className="url-input"
+                      style={{ width: "100%", padding: "0.65rem 0.85rem", fontSize: "0.85rem", resize: "vertical" }}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: "block", fontSize: "0.78rem", color: "var(--text-muted)", marginBottom: "0.3rem" }}>
+                      Your Email or Handle (Optional, if you want a reply)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      placeholder="you@example.com"
+                      value={frContact}
+                      onChange={(e) => setFrContact(e.target.value)}
+                      className="url-input"
+                      style={{ width: "100%", padding: "0.6rem 0.85rem", fontSize: "0.85rem" }}
+                    />
+                  </div>
+
+                  {frError && (
+                    <div style={{ fontSize: "0.8rem", color: "#ef4444" }}>
+                      ⚠️ {frError}
+                    </div>
+                  )}
+
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap", marginTop: "0.25rem" }}>
+                    <a
+                      href={`mailto:belloimam431@gmail.com?subject=${encodeURIComponent(
+                        `Feature Request: ${frTitle || "Media Grabber"}`
+                      )}&body=${encodeURIComponent(frDetails || "")}`}
+                      style={{ fontSize: "0.78rem", color: "var(--text-muted)", textDecoration: "underline" }}
+                    >
+                      Or email directly ↗
+                    </a>
+                    <button
+                      type="submit"
+                      disabled={frSubmitting || !frTitle.trim()}
+                      className="primary-btn sm-btn"
+                    >
+                      {frSubmitting ? "Sending..." : "Submit Feature Request"}
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }
