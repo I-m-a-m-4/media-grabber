@@ -118,13 +118,16 @@ function SponsorCard({ ad, theme }: { ad: SponsorAd; theme: "dark" | "light" }) 
   const bgOpacity = theme === "light" ? (hovered ? 0.14 : 0.08) : hovered ? 0.24 : 0.15;
   const borderOpacity = theme === "light" ? (hovered ? 0.45 : 0.25) : hovered ? 0.55 : 0.3;
 
+  const animClass =
+    ad.animation && ad.animation !== "none" ? `sponsor-anim-${ad.animation}` : "";
+
   return (
     <a
       ref={cardRef}
       href={ad.url}
       target="_blank"
       rel="noopener noreferrer"
-      className="sponsor-rail-card"
+      className={`sponsor-rail-card ${animClass}`.trim()}
       onMouseEnter={() => {
         setHovered(true);
         hoverStartRef.current = Date.now();
@@ -153,12 +156,16 @@ function SponsorCard({ ad, theme }: { ad: SponsorAd; theme: "dark" | "light" }) 
         }
         recordAdClick(ad, { hoverMs: currentHover, viewMs: currentView });
       }}
-      style={{
-        background: `rgba(${r}, ${g}, ${b}, ${bgOpacity})`,
-        border: `1px solid rgba(${r}, ${g}, ${b}, ${borderOpacity})`,
-        boxShadow: hovered ? `0 8px 24px rgba(${r}, ${g}, ${b}, 0.22)` : "none",
-      }}
+      style={
+        {
+          "--ad-rgb": `${r}, ${g}, ${b}`,
+          background: `rgba(${r}, ${g}, ${b}, ${bgOpacity})`,
+          border: `1px solid rgba(${r}, ${g}, ${b}, ${borderOpacity})`,
+          boxShadow: hovered ? `0 8px 24px rgba(${r}, ${g}, ${b}, 0.22)` : undefined,
+        } as React.CSSProperties
+      }
     >
+      {ad.badge && <span className="sponsor-rail-badge">{ad.badge}</span>}
       <div
         className="sponsor-rail-icon"
         style={{

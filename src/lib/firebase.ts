@@ -1003,6 +1003,14 @@ export async function signInWithGoogle(): Promise<User | null> {
 // and requires only 1 Firestore read per page load.
 // ============================================================================
 
+export type SponsorAdAnimation =
+  | "none"
+  | "shimmer"
+  | "glow-pulse"
+  | "float"
+  | "attention-pop"
+  | "tilt-shine";
+
 export interface SponsorAd {
   id: string;
   name: string;
@@ -1010,6 +1018,8 @@ export interface SponsorAd {
   url: string;
   logoUrl?: string;
   emoji?: string;
+  badge?: string;
+  animation?: SponsorAdAnimation;
   accentColor: string;
   side: "left" | "right";
   order: number;
@@ -1141,6 +1151,8 @@ export async function saveSponsorAd(adInput: Omit<SponsorAd, "id"> & { id?: stri
     url: adInput.url.trim(),
     logoUrl: adInput.logoUrl?.trim() || "",
     emoji: adInput.emoji?.trim() || "",
+    badge: adInput.badge?.trim().slice(0, 14) || "",
+    animation: adInput.animation || "none",
     accentColor: adInput.accentColor || "#10b981",
     side: adInput.side === "right" ? "right" : "left",
     order: Number(adInput.order) || 1,
@@ -1155,6 +1167,31 @@ export async function saveSponsorAd(adInput: Omit<SponsorAd, "id"> & { id?: stri
 
   await setDoc(ref, { ads: nextAds, updatedAt: serverTimestamp() }, { merge: true });
   return cleanAd;
+}
+
+/**
+ * Batch-update sponsor ad positions (side & order) after drag-and-drop on the Admin Canvas.
+ */
+export async function reorderSponsorAds(
+  updates: Array<{ id: string; side: "left" | "right"; order: number }>
+): Promise<void> {
+  if (!db || updates.length === 0) return;
+  const ref = doc(db, "analytics", "sponsor_ads");
+  const snap = await getDoc(ref).catch(() => null);
+  const existing: SponsorAd[] = Array.isArray(snap?.data()?.ads) ? snap!.data()!.ads : [];
+  const updateMap = new Map(updates.map((u) => [u.id, u]));
+  const now = Date.now();
+  const nextAds = existing.map((ad) => {
+    const u = updateMap.get(ad.id);
+    if (!u) return ad;
+    return {
+      ...ad,
+      side: u.side,
+      order: u.order,
+      updatedAtMs: now,
+    };
+  });
+  await setDoc(ref, { ads: nextAds, updatedAt: serverTimestamp() }, { merge: true });
 }
 
 /**
