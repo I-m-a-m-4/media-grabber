@@ -132,6 +132,13 @@ pub async fn get_media_info(
         }
     }
 
+    // Dedicated Vimeo fallback (progressive MP4 + HLS via player.vimeo.com/config)
+    if clean_url.contains("vimeo.com") {
+        if let Ok(info) = fetch_vimeo_info(clean_url, &security_report).await {
+            return Ok(info);
+        }
+    }
+
     // If Instagram yt-dlp also failed, return the cached image/fallback result if we have one
     if let Some(ig_info) = cached_ig_fallback {
         return Ok(ig_info);
@@ -1008,6 +1015,217 @@ async fn fetch_tiktok_info(
         duration: d.get("duration").and_then(|v| v.as_f64()),
         uploader: Some(format!("TikTok • {}", uploader)),
         site_name: Some("TikTok".to_string()),
+        formats: formats_list,
+        images: images_list,
+        security: security_report.clone(),
+    })
+}
+
+fn extract_vimeo_id(url: &str) -> Option<String> {
+    let re = Regex::new(
+        r"(?i)vimeo\.com/(?:video/|channels/[^/]+/|groups/[^/]+/videos/|event/)?(\d+)",
+    )
+    .ok()?;
+    re.captures(url)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+async fn fetch_vimeo_info(
+    url: &str,
+    security_report: &SecurityReport,
+) -> Result<MediaInfo, String> {
+    let video_id = extract_vimeo_id(url).ok_or_else(|| "Invalid Vimeo video ID".to_string())?;
+
+    let client = reqwest::Client::builder()
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let cfg_url = format!("https://player.vimeo.com/video/{}/config", video_id);
+    let mut cfg_opt: Option<serde_json::Value> = None;
+
+    if let Ok(resp) = client
+        .get(&cfg_url)
+        .header(reqwest::header::REFERER, "https://vimeo.com/")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            cfg_opt = resp.json::<serde_json::Value>().await.ok();
+        }
+    }
+
+    // Fallback: scrape window.playerConfig from player.vimeo.com/video/<id>
+    if cfg_opt.is_none() {
+        let player_url = format!("https://player.vimeo.com/video/{}", video_id);
+        if let Ok(resp) = client
+            .get(&player_url)
+            .header(reqwest::header::REFERER, "https://vimeo.com/")
+            .send()
+            .await
+        {
+            if let Ok(html) = resp.text().await {
+                if let Some(idx) = html.find("window.playerConfig") {
+                    if let Some(eq_idx) = html[idx..].find('=') {
+                        let after = html[idx + eq_idx + 1..].trim_start();
+                        if let Some(end_idx) = after.find("</script>") {
+                            let raw_json = after[..end_idx].trim().trim_end_matches(';');
+                            cfg_opt = serde_json::from_str::<serde_json::Value>(raw_json).ok();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let cfg = cfg_opt.ok_or_else(|| "Could not fetch Vimeo player config".to_string())?;
+    let video = cfg
+        .get("video")
+        .ok_or_else(|| "Missing video metadata in Vimeo config".to_string())?;
+    let files = cfg
+        .pointer("/request/files")
+        .ok_or_else(|| "Missing stream files in Vimeo config".to_string())?;
+
+    let mut formats_list = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Some(prog) = files.get("progressive").and_then(|p| p.as_array()) {
+        let mut sorted: Vec<&serde_json::Value> = prog.iter().collect();
+        sorted.sort_by(|a, b| {
+            let ha = a.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+            let hb = b.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+            hb.cmp(&ha)
+        });
+
+        for p in sorted {
+            if let Some(stream_u) = p.get("url").and_then(|v| v.as_str()) {
+                if stream_u.is_empty() || !seen.insert(stream_u.to_string()) {
+                    continue;
+                }
+                let h = p.get("height").and_then(|v| v.as_u64()).unwrap_or(0);
+                let w = p.get("width").and_then(|v| v.as_u64()).unwrap_or(0);
+                let quality = p
+                    .get("quality")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| {
+                        if h > 0 {
+                            format!("{}p", h)
+                        } else {
+                            "HD Video".to_string()
+                        }
+                    });
+                let fps = p.get("fps").and_then(|v| v.as_f64()).or(Some(30.0));
+                let note = if w > 0 && h > 0 {
+                    format!("Vimeo Progressive MP4 ({}x{})", w, h)
+                } else {
+                    "Vimeo Progressive MP4".to_string()
+                };
+                formats_list.push(FormatInfo {
+                    format_id: format!("vimeo_mp4_{}", formats_list.len() + 1),
+                    ext: "mp4".to_string(),
+                    resolution: quality,
+                    fps,
+                    vcodec: "h264".to_string(),
+                    acodec: "aac".to_string(),
+                    filesize: None,
+                    note: Some(note),
+                    direct_url: Some(stream_u.to_string()),
+                    asset_type: "video".to_string(),
+                });
+            }
+        }
+    }
+
+    if formats_list.is_empty() {
+        if let Some(cdns) = files.pointer("/hls/cdns").and_then(|c| c.as_object()) {
+            let default_cdn = files
+                .pointer("/hls/default_cdn")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let chosen = cdns
+                .get(default_cdn)
+                .or_else(|| cdns.values().next())
+                .and_then(|c| c.get("url"))
+                .and_then(|u| u.as_str());
+            if let Some(hls_u) = chosen {
+                formats_list.push(FormatInfo {
+                    format_id: "vimeo_hls_1".to_string(),
+                    ext: "mp4".to_string(),
+                    resolution: "HLS Adaptive HD".to_string(),
+                    fps: Some(30.0),
+                    vcodec: "h264".to_string(),
+                    acodec: "aac".to_string(),
+                    filesize: None,
+                    note: Some("Vimeo HLS Video Stream".to_string()),
+                    direct_url: Some(hls_u.to_string()),
+                    asset_type: "video".to_string(),
+                });
+            }
+        }
+    }
+
+    if let Some(first_stream) = formats_list.first().and_then(|f| f.direct_url.clone()) {
+        formats_list.push(FormatInfo {
+            format_id: "vimeo_audio".to_string(),
+            ext: "mp3".to_string(),
+            resolution: "Audio Only (MP3 Track)".to_string(),
+            fps: None,
+            vcodec: "none".to_string(),
+            acodec: "mp3".to_string(),
+            filesize: None,
+            note: Some("Extracted Vimeo Audio Track".to_string()),
+            direct_url: Some(first_stream),
+            asset_type: "audio".to_string(),
+        });
+    }
+
+    let mut images_list = Vec::new();
+    let thumb = video
+        .pointer("/thumbs/1280")
+        .or_else(|| video.pointer("/thumbs/960"))
+        .or_else(|| video.pointer("/thumbs/base"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    if let Some(ref t) = thumb {
+        images_list.push(FormatInfo {
+            format_id: "vimeo_thumb".to_string(),
+            ext: "jpg".to_string(),
+            resolution: "High Res Thumbnail".to_string(),
+            fps: None,
+            vcodec: "none".to_string(),
+            acodec: "none".to_string(),
+            filesize: None,
+            note: Some("Vimeo Video Cover".to_string()),
+            direct_url: Some(t.clone()),
+            asset_type: "image".to_string(),
+        });
+    }
+
+    if formats_list.is_empty() && images_list.is_empty() {
+        return Err("No Vimeo streams found".to_string());
+    }
+
+    let title = video
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Vimeo Video")
+        .to_string();
+    let uploader = video
+        .pointer("/owner/name")
+        .and_then(|v| v.as_str())
+        .map(|n| format!("Vimeo • {}", n))
+        .unwrap_or_else(|| "Vimeo".to_string());
+
+    Ok(MediaInfo {
+        title: title.clone(),
+        description: Some(title),
+        thumbnail: thumb,
+        duration: video.get("duration").and_then(|v| v.as_f64()),
+        uploader: Some(uploader),
+        site_name: Some("Vimeo".to_string()),
         formats: formats_list,
         images: images_list,
         security: security_report.clone(),
@@ -2245,13 +2463,28 @@ pub async fn download_media(
         .unwrap_or_else(|| ".".to_string());
 
     // If direct_url is provided (for App Store screenshots, images, direct file downloads)
-    if let Some(d_url) = direct_url {
+    if let Some(mut d_url) = direct_url {
         if !d_url.trim().is_empty() {
+            // If direct_url is an embed player URL (e.g. player.vimeo.com/video/<id>), resolve its stream first
+            if d_url.contains("player.vimeo.com/video/") && !d_url.contains(".mp4") && !d_url.contains(".m3u8") {
+                let dummy_sec = vet_url(&d_url);
+                if let Ok(v_info) = fetch_vimeo_info(&d_url, &dummy_sec).await {
+                    if let Some(best) = v_info
+                        .formats
+                        .iter()
+                        .find(|f| f.asset_type == "video")
+                        .and_then(|f| f.direct_url.clone())
+                    {
+                        d_url = best;
+                    }
+                }
+            }
+
             let is_hls = d_url.contains(".m3u8");
             let is_extract_audio = audio_only
                 || format_id
                     .as_deref()
-                    .map_or(false, |f| f.ends_with("_audio") || f == "yt_audio");
+                    .map_or(false, |f| f.ends_with("_audio") || f == "yt_audio" || f == "vimeo_audio");
 
             if is_hls || (is_extract_audio && (d_url.contains(".mp4") || d_url.contains(".webm") || is_hls)) {
                 let output_template = format!("{}/%(title)s.%(ext)s", download_dir);
@@ -2261,6 +2494,10 @@ pub async fn download_media(
                     output_template,
                     "--no-playlist".to_string(),
                 ];
+                if url.contains("vimeo.com") {
+                    args.push("--referer".to_string());
+                    args.push("https://vimeo.com/".to_string());
+                }
                 args.extend(sidecar_runtime_args());
                 if is_extract_audio {
                     args.push("-x".to_string());
@@ -2296,14 +2533,14 @@ pub async fn download_media(
     let output_template = format!("{}/%(title)s.%(ext)s", download_dir);
 
     let mut args = vec![
-        url,
+        url.clone(),
         "-o".to_string(),
-        output_template,
+        output_template.clone(),
         "--no-playlist".to_string(),
     ];
     args.extend(sidecar_runtime_args());
 
-    if audio_only || format_id.as_deref() == Some("yt_audio") {
+    if audio_only || format_id.as_deref() == Some("yt_audio") || format_id.as_deref() == Some("vimeo_audio") {
         args.push("-x".to_string());
         args.push("--audio-format".to_string());
         args.push("mp3".to_string());
@@ -2313,6 +2550,7 @@ pub async fn download_media(
             && !fid.starts_with("page_")
             && !fid.starts_with("web_")
             && !fid.starts_with("embedded_")
+            && !fid.starts_with("vimeo_")
         {
             args.push("-f".to_string());
             match fid.as_str() {
@@ -2345,10 +2583,50 @@ pub async fn download_media(
         .map_err(|e| format!("Failed to execute yt-dlp: {}", e))?;
 
     if !output.status.success() {
-        return Err(format!(
-            "yt-dlp failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        ));
+        let stderr_str = String::from_utf8_lossy(&output.stderr).to_string();
+
+        // Vimeo Fallback: if yt-dlp failed (e.g. "The web client only works when logged-in"),
+        // resolve progressive MP4 / HLS directly via player.vimeo.com/video/<id>/config
+        if url.contains("vimeo.com") {
+            let dummy_sec = vet_url(&url);
+            if let Ok(v_info) = fetch_vimeo_info(&url, &dummy_sec).await {
+                if let Some(stream_url) = v_info
+                    .formats
+                    .iter()
+                    .find(|f| f.asset_type == "video")
+                    .and_then(|f| f.direct_url.clone())
+                {
+                    let is_hls = stream_url.contains(".m3u8");
+                    if is_hls || audio_only || format_id.as_deref() == Some("vimeo_audio") {
+                        let mut fb_args = vec![
+                            stream_url,
+                            "-o".to_string(),
+                            output_template,
+                            "--no-playlist".to_string(),
+                            "--referer".to_string(),
+                            "https://vimeo.com/".to_string(),
+                        ];
+                        fb_args.extend(sidecar_runtime_args());
+                        if audio_only || format_id.as_deref() == Some("vimeo_audio") {
+                            fb_args.push("-x".to_string());
+                            fb_args.push("--audio-format".to_string());
+                            fb_args.push("mp3".to_string());
+                        }
+                        if let Ok(fb_cmd) = app_handle.shell().sidecar("yt-dlp") {
+                            if let Ok(fb_out) = fb_cmd.args(fb_args).output().await {
+                                if fb_out.status.success() {
+                                    return Ok("Download complete! File saved to your Downloads folder.".to_string());
+                                }
+                            }
+                        }
+                    } else if let Ok(msg) = download_direct_file(&stream_url, &download_dir).await {
+                        return Ok(msg);
+                    }
+                }
+            }
+        }
+
+        return Err(format!("yt-dlp failed: {}", stderr_str));
     }
 
     Ok("Download complete! File saved to your Downloads folder.".to_string())
@@ -2399,6 +2677,10 @@ async fn download_direct_file(d_url: &str, download_dir: &str) -> Result<String,
         req = req
             .header(reqwest::header::REFERER, "https://www.pinterest.com/")
             .header(reqwest::header::ORIGIN, "https://www.pinterest.com");
+    } else if actual_url.contains("vimeo.com") || actual_url.contains("vimeocdn.com") {
+        req = req
+            .header(reqwest::header::REFERER, "https://vimeo.com/")
+            .header(reqwest::header::ORIGIN, "https://vimeo.com");
     } else if let Ok(parsed) = url::Url::parse(&actual_url) {
         let origin = parsed.origin().ascii_serialization();
         if origin.starts_with("http") {

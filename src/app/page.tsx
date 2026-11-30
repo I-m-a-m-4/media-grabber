@@ -863,12 +863,27 @@ export default function App() {
       try {
         let resMsg = "";
         if (isTauriApp()) {
+          const needsMuxing =
+            !audioOnly &&
+            Boolean(
+              selectedFmtForMeta?.vcodec &&
+                selectedFmtForMeta.vcodec !== "none" &&
+                selectedFmtForMeta.acodec === "none"
+            );
+          const resolvedDirectUrl =
+            directUrl ||
+            (!needsMuxing &&
+            selectedFmtForMeta?.direct_url &&
+            !selectedFmtForMeta.direct_url.startsWith("/api/download")
+              ? selectedFmtForMeta.direct_url
+              : null);
+
           resMsg = await invoke<string>("download_media", {
             url: url.trim(),
             formatId: fmtToUse || null,
             audioOnly,
             browserCookie: browserCookie || null,
-            directUrl: directUrl || null,
+            directUrl: resolvedDirectUrl,
           });
         } else {
           const selectedFmtObj =
