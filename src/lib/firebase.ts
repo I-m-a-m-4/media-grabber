@@ -23,6 +23,9 @@ import {
   arrayUnion
 } from "firebase/firestore";
 import { getAnalytics, isSupported } from "firebase/analytics";
+import pkg from "../../package.json";
+
+const CURRENT_APP_VERSION: string = pkg.version || "0.3.1";
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyA_DIpDOkIEWiKVzyO6kE8xugkb_H_RDV4",
@@ -56,6 +59,8 @@ export interface UserProfile {
   lastActiveAt?: any;
   lastActiveMs?: number;
   platform?: string;
+  appVersion?: string;
+  installChannel?: string;
   userAgent?: string;
   os?: string;
   timezone?: string;
@@ -288,14 +293,38 @@ function resolveClientGeo(): {
   return { timezone, locale, country: "", countryCode: "" };
 }
 
+async function detectInstallChannel(): Promise<{ platform: string; installChannel: string }> {
+  if (typeof window === "undefined") {
+    return { platform: "Web Browser", installChannel: "Web" };
+  }
+  const w = window as any;
+  const isTauri = Boolean(
+    w.__TAURI_INTERNALS__ ||
+      w.__TAURI__ ||
+      w.location?.origin?.startsWith("tauri://") ||
+      w.location?.hostname === "tauri.localhost"
+  );
+  if (!isTauri) {
+    return { platform: "Web Browser", installChannel: "Web" };
+  }
+  try {
+    const { resourceDir } = await import("@tauri-apps/api/path");
+    const res = await resourceDir();
+    if (res && /windowsapps/i.test(res)) {
+      return { platform: "Tauri Desktop", installChannel: "Microsoft Store" };
+    }
+  } catch {}
+  return { platform: "Tauri Desktop", installChannel: "Desktop Direct" };
+}
+
 /**
- * Sync user profile to Firestore with visit counting, geo/OS & retention dates
+ * Sync user profile to Firestore with visit counting, app version, geo/OS & retention dates
  */
 export async function syncUserProfile(user: User) {
   if (!db) return;
   try {
     const userRef = doc(db, "users", user.uid);
-    const platform = typeof window !== "undefined" && (window as any).__TAURI__ ? "Tauri Desktop" : "Web Browser";
+    const { platform, installChannel } = await detectInstallChannel();
     const userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "Unknown";
     const os = parseOsFromUA(userAgent);
     const geo = resolveClientGeo();
@@ -322,6 +351,8 @@ export async function syncUserProfile(user: User) {
           firstSeenAt: serverTimestamp(),
           lastSeenAt: serverTimestamp(),
           platform,
+          appVersion: CURRENT_APP_VERSION,
+          installChannel,
           userAgent,
           os,
           ...(geo.timezone ? { timezone: geo.timezone } : {}),
@@ -344,6 +375,8 @@ export async function syncUserProfile(user: User) {
         const updateData: any = {
           lastSeenAt: serverTimestamp(),
           platform,
+          appVersion: CURRENT_APP_VERSION,
+          installChannel,
           userAgent,
           os,
           ...(geo.timezone ? { timezone: geo.timezone } : {}),
@@ -530,6 +563,7 @@ export async function recordHeartbeat(uid?: string) {
       {
         lastActiveAt: serverTimestamp(),
         lastSeenAt: serverTimestamp(),
+        appVersion: CURRENT_APP_VERSION,
       },
       { merge: true }
     );

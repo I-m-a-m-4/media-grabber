@@ -26,6 +26,7 @@ import {
 import AdminSponsorManager from "../../components/AdminSponsorManager";
 import GrowthAnalyticsPanel from "../../components/GrowthAnalyticsPanel";
 import AdminReleaseManager from "../../components/AdminReleaseManager";
+import { APP_VERSION, compareSemver } from "../../lib/update-status";
 
 // SVG Icons
 const UserIcon = () => (
@@ -245,6 +246,12 @@ export default function AdminPage() {
   const [adClicks, setAdClicks] = useState<AdClickEvent[]>([]);
   const [releaseConfig, setReleaseConfig] = useState<AppReleaseConfig>(DEFAULT_APP_RELEASE_CONFIG);
   const [featureRequests, setFeatureRequests] = useState<FeatureRequestItem[]>([]);
+
+  // Users Registry Filters (Version adoption, Outdated filter, Platform, Search)
+  const [userVersionFilter, setUserVersionFilter] = useState<"all" | "not_latest" | "outdated" | "legacy" | "latest">("all");
+  const [userPlatformFilter, setUserPlatformFilter] = useState<"all" | "desktop" | "web">("all");
+  const [userExactVersionFilter, setUserExactVersionFilter] = useState<string>("all");
+  const [userSearchQuery, setUserSearchQuery] = useState<string>("");
 
   // Admin Theme Switcher (Dark / Light)
   const [adminTheme, setAdminTheme] = useState<"dark" | "light">("dark");
@@ -817,6 +824,11 @@ export default function AdminPage() {
           <AdminReleaseManager
             initialConfig={releaseConfig}
             featureRequests={featureRequests}
+            users={metrics.users}
+            onFilterOutdatedUsers={() => {
+              setUserVersionFilter("not_latest");
+              setActiveTab("users");
+            }}
             onReload={() => loadMetrics(true)}
           />
         )}
@@ -1850,83 +1862,283 @@ export default function AdminPage() {
           </section>
         )}
 
-        {/* Users Tracking Table */}
-        {(activeTab === "overview" || activeTab === "users" || activeTab === "retention") && (
-          <section className="card" style={{ padding: "1.75rem", marginBottom: "2rem" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.25rem", flexWrap: "wrap", gap: "0.5rem" }}>
-              <div>
-                <h3 style={{ fontSize: "1.2rem", fontWeight: "700", display: "flex", alignItems: "center", gap: "0.5rem" }}>
-                  <UserIcon /> Unique Active Users & Return Registry ({metrics.users.length})
-                </h3>
-                <p style={{ fontSize: "0.825rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
-                  Unique client installations with their visit counts and return patterns.
-                </p>
-              </div>
-            </div>
+        {/* Users Tracking Table with App Version & Outdated Filter */}
+        {(activeTab === "overview" || activeTab === "users" || activeTab === "retention") && (() => {
+          const targetLatestVer =
+            compareSemver(releaseConfig.latestVersion || APP_VERSION, APP_VERSION) >= 0
+              ? releaseConfig.latestVersion || APP_VERSION
+              : APP_VERSION;
 
-            {metrics.users.length === 0 ? (
-              <div style={{ textAlign: "center", padding: "2.5rem 1rem", color: "var(--text-muted)" }}>
-                No anonymous users registered yet in Firestore. Users are automatically recorded upon opening the application.
-              </div>
-            ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "0.875rem" }}>
-                  <thead>
-                    <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.1)", color: "var(--text-muted)" }}>
-                      <th style={{ padding: "0.75rem 1rem" }}>User UID (Firebase)</th>
-                      <th style={{ padding: "0.75rem 1rem" }}>Visits / Returns</th>
-                      <th style={{ padding: "0.75rem 1rem" }}>User Tier</th>
-                      <th style={{ padding: "0.75rem 1rem" }}>Platform</th>
-                      <th style={{ padding: "0.75rem 1rem" }}>First Seen</th>
-                      <th style={{ padding: "0.75rem 1rem" }}>Last Active</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {metrics.users.map((u, idx) => {
-                      const visits = Number(u.visitCount) || 1;
-                      const isPower = visits >= 6;
-                      const isReturning = visits >= 2;
+          const getUserVerStatus = (u: UserProfile): "latest" | "outdated" | "legacy" => {
+            const raw = (u.appVersion || "").replace(/^app-v|^v/i, "").trim();
+            if (!raw) return "legacy";
+            return compareSemver(raw, targetLatestVer) >= 0 ? "latest" : "outdated";
+          };
 
-                      return (
-                        <tr key={u.uid || idx} style={{ borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
-                          <td style={{ padding: "0.85rem 1rem", fontFamily: "monospace", fontSize: "0.8rem", color: "#ff6600" }}>
-                            {u.uid}
-                          </td>
-                          <td style={{ padding: "0.85rem 1rem" }}>
-                            <span style={{ fontWeight: "700", color: isPower ? "#ff6600" : isReturning ? "#3b82f6" : "var(--text-main)" }}>
-                              {visits} {visits === 1 ? "visit" : "visits"}
-                            </span>
-                          </td>
-                          <td style={{ padding: "0.85rem 1rem" }}>
-                            <span
-                              style={{
-                                padding: "0.2rem 0.55rem",
-                                borderRadius: "8px",
-                                fontSize: "0.75rem",
-                                fontWeight: "600",
-                                background: isPower
-                                  ? "rgba(255, 102, 0, 0.2)"
-                                  : isReturning
-                                  ? "rgba(59, 130, 246, 0.2)"
-                                  : "rgba(255, 255, 255, 0.08)",
-                                color: isPower ? "#ff6600" : isReturning ? "#3b82f6" : "var(--text-muted)",
-                              }}
-                            >
-                              {isPower ? "⭐ Power User" : isReturning ? "🔁 Returning" : "🌱 New"}
-                            </span>
-                          </td>
-                          <td style={{ padding: "0.85rem 1rem", fontWeight: "500" }}>{u.platform || "Web / App"}</td>
-                          <td style={{ padding: "0.85rem 1rem", color: "var(--text-muted)", fontSize: "0.8rem" }}>{formatTimestamp(u.firstSeenAt)}</td>
-                          <td style={{ padding: "0.85rem 1rem", color: "var(--text-muted)", fontSize: "0.8rem" }}>{formatTimestamp(u.lastSeenAt)}</td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+          const versionCounts = new Map<string, number>();
+          let latestUsersCount = 0;
+          let outdatedUsersCount = 0;
+          let legacyUsersCount = 0;
+
+          metrics.users.forEach((u) => {
+            const raw = (u.appVersion || "").replace(/^app-v|^v/i, "").trim();
+            const label = raw ? `v${raw}` : "Legacy (Pre-v0.3.1)";
+            versionCounts.set(label, (versionCounts.get(label) || 0) + 1);
+            const st = getUserVerStatus(u);
+            if (st === "latest") latestUsersCount++;
+            else if (st === "outdated") outdatedUsersCount++;
+            else legacyUsersCount++;
+          });
+          const notOnLatestCount = outdatedUsersCount + legacyUsersCount;
+          const uniqueVersionKeys = Array.from(versionCounts.entries()).sort((a, b) => b[1] - a[1]);
+
+          const filteredRegistryUsers = metrics.users.filter((u) => {
+            const st = getUserVerStatus(u);
+            if (userVersionFilter === "not_latest" && st === "latest") return false;
+            if (userVersionFilter === "outdated" && st !== "outdated") return false;
+            if (userVersionFilter === "legacy" && st !== "legacy") return false;
+            if (userVersionFilter === "latest" && st !== "latest") return false;
+
+            const isDesk =
+              u.platform?.toLowerCase().includes("tauri") ||
+              u.platform?.toLowerCase().includes("desktop") ||
+              (u.userAgent && u.userAgent.toLowerCase().includes("tauri"));
+            if (userPlatformFilter === "desktop" && !isDesk) return false;
+            if (userPlatformFilter === "web" && isDesk) return false;
+
+            const rawVer = (u.appVersion || "").replace(/^app-v|^v/i, "").trim();
+            const verLabel = rawVer ? `v${rawVer}` : "Legacy (Pre-v0.3.1)";
+            if (userExactVersionFilter !== "all" && verLabel !== userExactVersionFilter) return false;
+
+            if (userSearchQuery.trim()) {
+              const q = userSearchQuery.trim().toLowerCase();
+              const hay = `${u.uid} ${u.country || ""} ${u.os || ""} ${u.platform || ""} ${verLabel} ${u.installChannel || ""}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          return (
+            <section className="card" style={{ padding: "1.75rem", marginBottom: "2rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "1rem", flexWrap: "wrap", gap: "0.75rem" }}>
+                <div>
+                  <h3 style={{ fontSize: "1.2rem", fontWeight: "700", display: "flex", alignItems: "center", gap: "0.5rem" }}>
+                    <UserIcon /> Unique Active Users &amp; App Version Registry ({filteredRegistryUsers.length} / {metrics.users.length})
+                  </h3>
+                  <p style={{ fontSize: "0.825rem", color: "var(--text-muted)", marginTop: "0.2rem" }}>
+                    Filter by installed app version, spot users not on <strong>v{targetLatestVer}</strong>, and check OS / Country / Channel.
+                  </p>
+                </div>
+
+                {notOnLatestCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("updates")}
+                    style={{
+                      padding: "0.45rem 0.9rem",
+                      borderRadius: "8px",
+                      fontSize: "0.8rem",
+                      fontWeight: "700",
+                      background: "rgba(255, 102, 0, 0.14)",
+                      color: "#ff6600",
+                      border: "1px solid rgba(255, 102, 0, 0.35)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    🚀 Mandate Update for {notOnLatestCount} Older Users →
+                  </button>
+                )}
               </div>
-            )}
-          </section>
-        )}
+
+              {/* Version Status Filter Pills + Platform + Exact Version + Search */}
+              <div
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  gap: "0.65rem",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "0.85rem 1rem",
+                  borderRadius: "12px",
+                  background: adminTheme === "light" ? "rgba(0,0,0,0.03)" : "rgba(255,255,255,0.03)",
+                  border: "1px solid var(--border-subtle)",
+                  marginBottom: "1.15rem",
+                }}
+              >
+                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                  {(
+                    [
+                      { id: "all", label: `All (${metrics.users.length})`, color: "#3b82f6" },
+                      { id: "not_latest", label: `⚠️ Not on Latest (${notOnLatestCount})`, color: "#ff6600" },
+                      { id: "outdated", label: `🕒 Outdated < v${targetLatestVer} (${outdatedUsersCount})`, color: "#ef4444" },
+                      { id: "legacy", label: `❓ Legacy / No Ver (${legacyUsersCount})`, color: "#f59e0b" },
+                      { id: "latest", label: `✅ On v${targetLatestVer}+ (${latestUsersCount})`, color: "#10b981" },
+                    ] as const
+                  ).map((f) => {
+                    const isAct = userVersionFilter === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setUserVersionFilter(f.id)}
+                        style={{
+                          padding: "0.35rem 0.72rem",
+                          borderRadius: "8px",
+                          fontSize: "0.76rem",
+                          fontWeight: "700",
+                          cursor: "pointer",
+                          border: isAct ? `1px solid ${f.color}` : "1px solid var(--border-subtle)",
+                          background: isAct ? `${f.color}22` : "transparent",
+                          color: isAct ? f.color : "var(--text-muted)",
+                        }}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                  <select
+                    value={userPlatformFilter}
+                    onChange={(e) => setUserPlatformFilter(e.target.value as any)}
+                    className="url-input"
+                    style={{ padding: "0.35rem 0.65rem", fontSize: "0.78rem", borderRadius: "8px" }}
+                  >
+                    <option value="all">All Platforms</option>
+                    <option value="desktop">💻 Desktop Only</option>
+                    <option value="web">🌐 Web Only</option>
+                  </select>
+
+                  <select
+                    value={userExactVersionFilter}
+                    onChange={(e) => setUserExactVersionFilter(e.target.value)}
+                    className="url-input"
+                    style={{ padding: "0.35rem 0.65rem", fontSize: "0.78rem", borderRadius: "8px" }}
+                  >
+                    <option value="all">All Versions ({uniqueVersionKeys.length})</option>
+                    {uniqueVersionKeys.map(([ver, cnt]) => (
+                      <option key={ver} value={ver}>
+                        {ver} ({cnt})
+                      </option>
+                    ))}
+                  </select>
+
+                  <input
+                    type="text"
+                    placeholder="Search UID, country, OS..."
+                    value={userSearchQuery}
+                    onChange={(e) => setUserSearchQuery(e.target.value)}
+                    className="url-input"
+                    style={{ padding: "0.35rem 0.7rem", fontSize: "0.78rem", borderRadius: "8px", width: "175px" }}
+                  />
+                </div>
+              </div>
+
+              {filteredRegistryUsers.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "2.25rem 1rem", color: "var(--text-muted)" }}>
+                  {metrics.users.length === 0
+                    ? "No anonymous users registered yet in Firestore."
+                    : "No users match the selected version / platform filter."}
+                </div>
+              ) : (
+                <div style={{ overflowX: "auto", maxHeight: "560px" }}>
+                  <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left", fontSize: "0.86rem" }}>
+                    <thead style={{ position: "sticky", top: 0, background: adminTheme === "light" ? "#f4f4f5" : "#141418", zIndex: 2 }}>
+                      <tr style={{ borderBottom: "1px solid rgba(255,255,255,0.1)", color: "var(--text-muted)" }}>
+                        <th style={{ padding: "0.75rem 0.9rem" }}>User UID</th>
+                        <th style={{ padding: "0.75rem 0.9rem" }}>App Version &amp; Channel</th>
+                        <th style={{ padding: "0.75rem 0.9rem" }}>Platform / OS</th>
+                        <th style={{ padding: "0.75rem 0.9rem" }}>Country</th>
+                        <th style={{ padding: "0.75rem 0.9rem" }}>Visits / Tier</th>
+                        <th style={{ padding: "0.75rem 0.9rem" }}>First Seen</th>
+                        <th style={{ padding: "0.75rem 0.9rem" }}>Last Active</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredRegistryUsers.map((u, idx) => {
+                        const visits = Number(u.visitCount) || 1;
+                        const isPower = visits >= 6;
+                        const isReturning = visits >= 2;
+                        const st = getUserVerStatus(u);
+                        const rawVer = (u.appVersion || "").replace(/^app-v|^v/i, "").trim();
+
+                        return (
+                          <tr key={u.uid || idx} style={{ borderBottom: "1px solid rgba(255,255,255,0.05)" }}>
+                            <td style={{ padding: "0.75rem 0.9rem", fontFamily: "monospace", fontSize: "0.78rem", color: "#ff6600" }}>
+                              {u.uid}
+                            </td>
+                            <td style={{ padding: "0.75rem 0.9rem" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                                <span
+                                  style={{
+                                    padding: "0.18rem 0.52rem",
+                                    borderRadius: "999px",
+                                    fontSize: "0.74rem",
+                                    fontWeight: "700",
+                                    background:
+                                      st === "latest"
+                                        ? "rgba(16, 185, 129, 0.16)"
+                                        : st === "outdated"
+                                        ? "rgba(239, 68, 68, 0.18)"
+                                        : "rgba(245, 158, 11, 0.16)",
+                                    color:
+                                      st === "latest"
+                                        ? "#10b981"
+                                        : st === "outdated"
+                                        ? "#ef4444"
+                                        : "#f59e0b",
+                                  }}
+                                >
+                                  {rawVer ? (st === "outdated" ? `⚠️ v${rawVer} (Old)` : `✅ v${rawVer}`) : "❓ Legacy"}
+                                </span>
+                                {u.installChannel && (
+                                  <span style={{ fontSize: "0.7rem", color: "var(--text-muted)" }}>
+                                    {u.installChannel}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td style={{ padding: "0.75rem 0.9rem", fontSize: "0.82rem" }}>
+                              <div style={{ fontWeight: "600" }}>{u.platform || "Web / App"}</div>
+                              {u.os && <div style={{ fontSize: "0.72rem", color: "var(--text-muted)" }}>{u.os}</div>}
+                            </td>
+                            <td style={{ padding: "0.75rem 0.9rem", fontSize: "0.82rem", color: "var(--text-muted)" }}>
+                              {u.country || "—"}
+                            </td>
+                            <td style={{ padding: "0.75rem 0.9rem" }}>
+                              <span style={{ fontWeight: "700", color: isPower ? "#ff6600" : isReturning ? "#3b82f6" : "var(--text-main)" }}>
+                                {visits}
+                              </span>{" "}
+                              <span
+                                style={{
+                                  padding: "0.15rem 0.45rem",
+                                  borderRadius: "6px",
+                                  fontSize: "0.7rem",
+                                  fontWeight: "600",
+                                  background: isPower
+                                    ? "rgba(255, 102, 0, 0.18)"
+                                    : isReturning
+                                    ? "rgba(59, 130, 246, 0.18)"
+                                    : "rgba(255, 255, 255, 0.08)",
+                                  color: isPower ? "#ff6600" : isReturning ? "#3b82f6" : "var(--text-muted)",
+                                }}
+                              >
+                                {isPower ? "⭐ Power" : isReturning ? "🔁 Return" : "🌱 New"}
+                              </span>
+                            </td>
+                            <td style={{ padding: "0.75rem 0.9rem", color: "var(--text-muted)", fontSize: "0.78rem" }}>{formatTimestamp(u.firstSeenAt)}</td>
+                            <td style={{ padding: "0.75rem 0.9rem", color: "var(--text-muted)", fontSize: "0.78rem" }}>{formatTimestamp(u.lastSeenAt)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          );
+        })()}
 
         {/* Payments & Supporters Table */}
         {(activeTab === "overview" || activeTab === "payments") && (

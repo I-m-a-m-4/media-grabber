@@ -5,6 +5,7 @@ import {
   AppReleaseConfig,
   DEFAULT_APP_RELEASE_CONFIG,
   FeatureRequestItem,
+  UserProfile,
   saveAppReleaseConfig,
 } from "../lib/firebase";
 import { APP_VERSION, compareSemver } from "../lib/update-status";
@@ -12,10 +13,14 @@ import { APP_VERSION, compareSemver } from "../lib/update-status";
 export default function AdminReleaseManager({
   initialConfig,
   featureRequests = [],
+  users = [],
+  onFilterOutdatedUsers,
   onReload,
 }: {
   initialConfig: AppReleaseConfig;
   featureRequests?: FeatureRequestItem[];
+  users?: UserProfile[];
+  onFilterOutdatedUsers?: () => void;
   onReload: () => Promise<void>;
 }) {
   const [forceUpdateEnabled, setForceUpdateEnabled] = useState(
@@ -82,8 +87,100 @@ export default function AdminReleaseManager({
   const wouldBlockCurrent =
     forceUpdateEnabled && compareSemver(APP_VERSION, minRequiredVersion) < 0;
 
+  // Version breakdown across desktop/all users
+  const targetVer =
+    compareSemver(latestVersion || APP_VERSION, APP_VERSION) >= 0
+      ? latestVersion || APP_VERSION
+      : APP_VERSION;
+  const desktopUsers = users.filter(
+    (u) =>
+      u.platform?.toLowerCase().includes("tauri") ||
+      u.platform?.toLowerCase().includes("desktop") ||
+      (u.userAgent && u.userAgent.toLowerCase().includes("tauri"))
+  );
+  const versionMap = new Map<string, { version: string; total: number; desktop: number }>();
+  let onLatestCount = 0;
+  let outdatedKnownCount = 0;
+  let legacyUnknownCount = 0;
+  users.forEach((u) => {
+    const isDesk =
+      u.platform?.toLowerCase().includes("tauri") ||
+      u.platform?.toLowerCase().includes("desktop") ||
+      (u.userAgent && u.userAgent.toLowerCase().includes("tauri"));
+    const v = u.appVersion ? u.appVersion.replace(/^app-v|^v/i, "") : "";
+    const key = v ? `v${v}` : "Legacy / Pre-v0.3.1";
+    const row = versionMap.get(key) || { version: key, total: 0, desktop: 0 };
+    row.total++;
+    if (isDesk) row.desktop++;
+    versionMap.set(key, row);
+
+    if (!v) {
+      legacyUnknownCount++;
+    } else if (compareSemver(v, targetVer) >= 0) {
+      onLatestCount++;
+    } else {
+      outdatedKnownCount++;
+    }
+  });
+  const versionRows = Array.from(versionMap.values()).sort((a, b) => b.total - a.total);
+  const notOnLatestCount = outdatedKnownCount + legacyUnknownCount;
+
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.75rem", marginBottom: "2rem" }}>
+      {/* Live App Version Adoption Strip */}
+      <div className="card" style={{ padding: "1.25rem 1.5rem" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.75rem", marginBottom: "0.9rem" }}>
+          <div>
+            <h3 style={{ fontSize: "1.05rem", margin: 0 }}>
+              📦 Installed App Versions Across Users ({users.length} total • {desktopUsers.length} desktop)
+            </h3>
+            <p style={{ fontSize: "0.78rem", color: "var(--text-muted)", margin: "0.2rem 0 0 0" }}>
+              Comparing against target version <strong>v{targetVer}</strong>
+            </p>
+          </div>
+          {onFilterOutdatedUsers && (
+            <button
+              type="button"
+              onClick={onFilterOutdatedUsers}
+              className="secondary-btn"
+              style={{
+                padding: "0.42rem 0.9rem",
+                fontSize: "0.8rem",
+                borderColor: notOnLatestCount > 0 ? "rgba(255, 102, 0, 0.45)" : undefined,
+                color: notOnLatestCount > 0 ? "#ff6600" : undefined,
+              }}
+            >
+              🔍 Inspect {notOnLatestCount} Not-on-Latest Users in Registry →
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap" }}>
+          <div style={{ padding: "0.6rem 0.9rem", borderRadius: "10px", background: "rgba(16, 185, 129, 0.1)", border: "1px solid rgba(16, 185, 129, 0.25)", fontSize: "0.8rem" }}>
+            ✅ On Latest (v{targetVer}+): <strong style={{ color: "#10b981" }}>{onLatestCount}</strong>
+          </div>
+          <div style={{ padding: "0.6rem 0.9rem", borderRadius: "10px", background: "rgba(239, 68, 68, 0.1)", border: "1px solid rgba(239, 68, 68, 0.25)", fontSize: "0.8rem" }}>
+            ⚠️ Strictly Outdated (&lt; v{targetVer}): <strong style={{ color: "#ef4444" }}>{outdatedKnownCount}</strong>
+          </div>
+          <div style={{ padding: "0.6rem 0.9rem", borderRadius: "10px", background: "rgba(245, 158, 11, 0.1)", border: "1px solid rgba(245, 158, 11, 0.25)", fontSize: "0.8rem" }}>
+            ❓ Legacy (No Version Logged Yet): <strong style={{ color: "#f59e0b" }}>{legacyUnknownCount}</strong>
+          </div>
+          {versionRows.map((vr) => (
+            <div
+              key={vr.version}
+              style={{
+                padding: "0.6rem 0.9rem",
+                borderRadius: "10px",
+                background: "rgba(255, 255, 255, 0.04)",
+                border: "1px solid var(--border-subtle)",
+                fontSize: "0.8rem",
+              }}
+            >
+              <strong>{vr.version}</strong>: {vr.total} users ({vr.desktop} desktop)
+            </div>
+          ))}
+        </div>
+      </div>
       {/* Status Banner */}
       <div
         className="card"
