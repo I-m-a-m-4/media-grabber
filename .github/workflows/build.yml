@@ -153,9 +153,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          PKG_VER=$(node -e "console.log(require('./package.json').version)")
-          RELEASE_TAG_NAME="app-v${PKG_VER}" node scripts/generate-latest-json.mjs
+        run: node scripts/generate-latest-json.mjs
 
       - name: Build and Package MSIX for Microsoft Store
         if: matrix.platform == 'windows-latest'

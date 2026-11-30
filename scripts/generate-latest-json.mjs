@@ -9,8 +9,12 @@ const REPO_SLUG = "I-m-a-m-4/media-grabber";
 async function main() {
   try {
     const config = JSON.parse(fs.readFileSync(TAURI_CONFIG_PATH, "utf8"));
-    const pkgVersion = config.version || config.package?.version || "0.3.1";
-    const tagName = process.env.RELEASE_TAG_NAME || process.env.GITHUB_REF_NAME || `app-v${pkgVersion}`;
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    const pkgVersion = pkg.version || config.version || config.package?.version || "0.3.1";
+    const refName = process.env.GITHUB_REF_NAME || "";
+    const tagName =
+      process.env.RELEASE_TAG_NAME ||
+      (/^(app-)?v\d+\.\d+\.\d+/.test(refName) ? refName : `app-v${pkgVersion}`);
     const version = tagName.replace(/^app-v|^v/, "");
 
     const latestJson = {
